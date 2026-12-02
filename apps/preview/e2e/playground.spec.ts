@@ -15,6 +15,7 @@ test('Playground renders and recompiles with WASM under the Pages path', async (
   await expect(page.locator('#diagnostics')).toContainText('syntax');
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'true');
   await editor.fill(source.replace('Order Hub', 'Bücher 📚'));
+  await expect(page.locator('#diagnostics')).toBeEmpty();
   await expect(diagram).toContainText('Bücher 📚');
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'false');
 });

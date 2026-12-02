@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdir, copyFile } from 'node:fs/promises';
+import { mkdir, copyFile, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
+import { playgroundNotices } from './scripts/notices.mjs';
+import { checkArtifact } from './scripts/checkArtifact.mjs';
 
 await mkdir('dist', { recursive: true });
 await build({
@@ -38,4 +40,7 @@ await Promise.all([
   copyFile('../preview/src/style.css', 'dist/preview.css'),
   copyFile(new URL('examples/orders-payments/workspace.dsl', repo), 'dist/workspace.dsl'),
   copyFile(new URL('target/wasm32-unknown-unknown/release/kontur_cli.wasm', repo), 'dist/kontur_cli.wasm'),
+  copyFile(new URL('LICENSE', repo), 'dist/LICENSE.txt'),
+  writeFile('dist/THIRD_PARTY_NOTICES.md', playgroundNotices()),
 ]);
+checkArtifact('dist');

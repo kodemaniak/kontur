@@ -6,7 +6,8 @@
   "description": "A browser-only experimental Kontur DSL to Mermaid playground",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "check:artifact": "node scripts/checkArtifact.mjs"
   },
   "dependencies": {
     "mermaid": "^11.12.2"

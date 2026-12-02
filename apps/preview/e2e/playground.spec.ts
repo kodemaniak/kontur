@@ -16,6 +16,10 @@ test('Playground renders and recompiles with WASM under the Pages path', async (
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'true');
   await editor.fill(source.replace('Order Hub', 'Bücher 📚'));
   await expect(page.locator('#diagnostics')).toBeEmpty();
-  await expect(diagram).toContainText('Bücher 📚');
+  await expect.poll(async () => ({
+    updated: (await diagram.textContent())?.includes('Bücher 📚'),
+    diagnostics: await page.locator('#diagnostics').textContent(),
+    status: await page.locator('#status').textContent(),
+  })).toMatchObject({ updated: true, diagnostics: '' });
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'false');
 });

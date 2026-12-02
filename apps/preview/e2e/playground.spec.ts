@@ -11,6 +11,8 @@ test('Playground renders and recompiles with WASM under the Pages path', async (
 
   const editor = page.getByRole('textbox', { name: /Orders/ });
   const source = await editor.inputValue();
+  page.on('pageerror', error => console.log('Browser error:', error.message));
+  page.on('console', message => console.log('Browser console:', message.text()));
   await editor.fill('workspace "broken');
   await expect(page.locator('#diagnostics')).toContainText('syntax');
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'true');
@@ -20,6 +22,6 @@ test('Playground renders and recompiles with WASM under the Pages path', async (
     updated: (await diagram.textContent())?.includes('Bücher 📚'),
     diagnostics: await page.locator('#diagnostics').textContent(),
     status: await page.locator('#status').textContent(),
-  })).toMatchObject({ updated: true, diagnostics: '' });
+  }), { timeout: 30000 }).toMatchObject({ updated: true, diagnostics: '', status: '8 elements · 9 relationships' });
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'false');
 });

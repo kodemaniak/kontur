@@ -29,6 +29,8 @@
 @media(max-width:700px){.workspace-heading{flex-wrap:wrap;gap:10px}.editor-panel:has(.source-controls:not([hidden])){height:540px}}
 
 .panel[hidden]{display:none}
+.storage-warning{margin:0 0 16px;padding:12px 16px;border:1px solid #e2b76f;border-radius:8px;background:#423522;color:#fff4d9;font-size:13px;line-height:1.6}
+.under-workbench a{color:#9ce8d4}
 .workbench{grid-template-columns:minmax(0,1fr)}
 .workspace-heading{gap:12px;flex-wrap:wrap}
 .sidebar-intro h1{margin-top:0}

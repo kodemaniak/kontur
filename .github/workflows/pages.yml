@@ -13,6 +13,8 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'tools/test-website.mjs'
+      - 'tools/thirdPartyNotices.mjs'
+      - 'LICENSE'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -63,6 +65,7 @@ jobs:
           test -s _site/playground/app.js
           test -s _site/playground/styles.css
           test -s _site/playground/kontur_cli.wasm
+          node apps/playground/scripts/checkArtifact.mjs _site/playground
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload static site

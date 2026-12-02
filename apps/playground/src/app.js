@@ -10,6 +10,7 @@ const lineNumbers = $('#lineNumbers');
 const viewSelect = $('#viewSelect');
 const canvas = $('#diagramCanvas');
 const diagnosticsList = $('#diagnosticsList');
+const storageWarning = $('#storageWarning');
 const storageKey = 'kontur-dsl-playground-v1';
 const exampleKey = 'kontur-dsl-example-v1';
 
@@ -32,10 +33,16 @@ const retiredExamples = new Map([
 ]);
 
 const previousBookshopApp = 'b2852ff4a2734c1e';
+let storageReadable = true;
+
+function readStorage(key) {
+  try { return localStorage.getItem(key); }
+  catch { storageReadable = false; storageWarning.hidden = false; return null; }
+}
 
 function readDraft(key) {
-  try { return JSON.parse(localStorage.getItem(key)); }
-  catch { return null; }
+  try { return JSON.parse(readStorage(key)); }
+  catch { storageReadable = false; storageWarning.hidden = false; return null; }
 }
 
 async function matchesExampleFingerprint(code, fingerprints) {
@@ -78,8 +85,8 @@ let editing = false;
 let viewKey = sources.length === restored.length ? workspace?.viewKey ?? '' : '';
 
 if (!workspace) {
-  const draft = localStorage.getItem(storageKey);
-  const exampleId = localStorage.getItem(exampleKey) ?? 'bookshop';
+  const draft = readStorage(storageKey);
+  const exampleId = readStorage(exampleKey) ?? 'bookshop';
   const example = builtInSources.find(({ id }) => id === exampleId);
   if (draft !== null && draft !== example?.code && !await matchesRetiredExample(`demo/${exampleId}`, draft)) {
     sources.push({ repo: 'lokal/entwurf', revision: '', code: draft, enabled: false });
@@ -427,7 +434,12 @@ function compile() {
 }
 
 function saveSources() {
-  localStorage.setItem(workspaceKey, JSON.stringify({ sources, active: activeSource, viewKey }));
+  // Never overwrite a draft that could not be restored in this session.
+  if (!storageReadable) return;
+  try {
+    localStorage.setItem(workspaceKey, JSON.stringify({ sources, active: activeSource, viewKey }));
+    storageWarning.hidden = true;
+  } catch { storageWarning.hidden = false; }
 }
 
 function sourceName(index) {

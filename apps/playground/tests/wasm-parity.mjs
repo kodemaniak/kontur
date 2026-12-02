@@ -8,7 +8,7 @@ const example = await readFile(new URL('examples/orders-payments/workspace.dsl',
 const wasm = await readFile(new URL('../dist/kontur_cli.wasm', import.meta.url));
 const { instance } = await WebAssembly.instantiate(wasm);
 const documentUri = 'workspace.dsl';
-const texts = [example, example.replace('Order Hub', 'Bücher 📚'), 'workspace "broken'];
+const texts = [example, 'workspace "broken', example.replace('Order Hub', 'Bücher 📚')];
 const requests = texts.map((text, index) => JSON.stringify({
   schemaVersion: 1, revision: index + 1, documentUri, text,
 }));
@@ -16,7 +16,7 @@ const native = execFileSync('cargo', ['run', '--locked', '--quiet', '-p', 'kontu
   cwd: root, input: requests.join('\n') + '\n', encoding: 'utf8',
 }).trim().split('\n').map((line) => JSON.parse(line).result);
 
-assert.deepEqual(native.map(({ status }) => status), ['ok', 'ok', 'error']);
+assert.deepEqual(native.map(({ status }) => status), ['ok', 'error', 'ok']);
 for (const [index, text] of texts.entries()) {
   assert.deepEqual(JSON.parse(compileWithWasm(instance.exports, text)), native[index]);
 }

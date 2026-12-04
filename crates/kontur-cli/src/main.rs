@@ -1,14 +1,17 @@
-use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 
 use kontur_cli::{
     compile_preview,
-    protocol::{PreviewRequest, PreviewResponse, PreviewResult},
+    protocol::{ComposedResult, PreviewRequest, PreviewResponse, PreviewResult},
 };
-use kontur_core::compile_view;
 use kontur_core::diagnostic::{Diagnostic, DiagnosticCode};
 use kontur_core::model::ViewKey;
 use kontur_core::source::SourceFile;
+use kontur_core::{compile_composed_view, compile_view};
+use serde::Serialize;
+
+mod loader;
 
 const MAX_FRAME_BYTES: usize = 5 * 1024 * 1024;
 const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
@@ -153,41 +156,129 @@ impl Write for BoundedFrame {
     }
 }
 
-fn run(args: &[String]) -> (i32, PreviewResult) {
-    if args.len() != 4 || args[0] != "view" || args[2] != "--view" {
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CliResult {
+    Legacy(PreviewResult),
+    Composed(ComposedResult),
+}
+
+fn run(args: &[String]) -> (i32, CliResult) {
+    if args.len() < 4 || args[0] != "view" {
         return (
             2,
-            PreviewResult::failure(
+            CliResult::Legacy(PreviewResult::failure(
                 &[Diagnostic::error(
                     DiagnosticCode::Host,
-                    "Usage: kontur view <file.dsl> --view <key>",
+                    "Usage: kontur view <file> --view <key> [--allow-root <directory>]...",
                     None,
                 )],
                 None,
-            ),
+            )),
         );
     }
 
     let path = &args[1];
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) => {
+    let mut view = None;
+    let mut allow_roots = Vec::new();
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--view" if view.is_none() && index + 1 < args.len() => {
+                view = Some(args[index + 1].clone());
+                index += 2;
+            }
+            "--allow-root" if index + 1 < args.len() => {
+                allow_roots.push(PathBuf::from(&args[index + 1]));
+                index += 2;
+            }
+            _ => {
+                return (
+                    2,
+                    CliResult::Legacy(PreviewResult::failure(
+                        &[Diagnostic::error(
+                            DiagnosticCode::Host,
+                            "Invalid view arguments.",
+                            None,
+                        )],
+                        None,
+                    )),
+                );
+            }
+        }
+    }
+    let Some(view_key) = view else {
+        return (
+            2,
+            CliResult::Legacy(PreviewResult::failure(
+                &[Diagnostic::error(
+                    DiagnosticCode::Host,
+                    "The --view option is required.",
+                    None,
+                )],
+                None,
+            )),
+        );
+    };
+
+    let loaded = match loader::load(&PathBuf::from(path), &allow_roots) {
+        Ok(loaded) => loaded,
+        Err(failure) => {
+            let entry_id = loader::entry_source_id(Path::new(path)).ok();
+            let entry = entry_id.as_ref().and_then(|id| failure.sources.get(id));
+            let composed = entry
+                .and_then(|source| kontur_core::parser::parse(source).ok())
+                .is_some_and(|parsed| parsed.namespace.is_some() || !parsed.externals.is_empty());
+            if composed {
+                return (
+                    1,
+                    CliResult::Composed(ComposedResult::failure(
+                        &failure.diagnostics,
+                        &failure.sources,
+                    )),
+                );
+            }
+            let legacy_source = entry.map(|source| {
+                let mut source = source.clone();
+                source.name = path.clone();
+                source
+            });
             return (
                 1,
-                PreviewResult::failure(
-                    &[Diagnostic::error(
-                        DiagnosticCode::Host,
-                        format!("Could not read `{path}`: {error}"),
-                        None,
-                    )],
-                    None,
-                ),
+                CliResult::Legacy(PreviewResult::failure(
+                    &failure.diagnostics,
+                    legacy_source.as_ref(),
+                )),
             );
         }
     };
-    let source = SourceFile::new(path.clone(), path, text);
-    match compile_view(&source, &ViewKey(args[3].clone())) {
-        Ok(view) => (0, PreviewResult::success(&view, &source)),
-        Err(diagnostics) => (1, PreviewResult::failure(&diagnostics, Some(&source))),
+    let entry = &loaded.composition.units[0];
+    if entry.workspace.namespace.is_some() || !entry.workspace.externals.is_empty() {
+        return match compile_composed_view(&loaded.composition, &ViewKey(view_key)) {
+            Ok(view) => (
+                0,
+                CliResult::Composed(ComposedResult::success(&view, &loaded.sources)),
+            ),
+            Err(diagnostics) => (
+                1,
+                CliResult::Composed(ComposedResult::failure(&diagnostics, &loaded.sources)),
+            ),
+        };
+    }
+    let source = loaded
+        .sources
+        .get(&entry.source_id)
+        .map(|source| {
+            let mut source = source.clone();
+            source.name = path.clone();
+            source
+        })
+        .expect("successfully loaded entry source is retained");
+    match compile_view(&source, &ViewKey(view_key)) {
+        Ok(view) => (0, CliResult::Legacy(PreviewResult::success(&view, &source))),
+        Err(diagnostics) => (
+            1,
+            CliResult::Legacy(PreviewResult::failure(&diagnostics, Some(&source))),
+        ),
     }
 }

@@ -1,4 +1,6 @@
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourceId(pub String);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -8,7 +10,7 @@ pub struct SourceFile {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SourceSpan {
     pub source_id: SourceId,
     pub start: usize,
@@ -27,6 +29,45 @@ pub enum SourceError {
     OutOfBounds,
     NotCharacterBoundary,
     WrongSource,
+    UnknownSource,
+    ConflictingSource,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SourceCollection {
+    sources: BTreeMap<SourceId, SourceFile>,
+}
+
+impl SourceCollection {
+    pub fn insert(&mut self, source: SourceFile) -> Result<(), SourceError> {
+        if let Some(previous) = self.sources.get(&source.id) {
+            return if previous == &source {
+                Ok(())
+            } else {
+                Err(SourceError::ConflictingSource)
+            };
+        }
+        self.sources.insert(source.id.clone(), source);
+        Ok(())
+    }
+
+    pub fn get(&self, id: &SourceId) -> Option<&SourceFile> {
+        self.sources.get(id)
+    }
+
+    pub fn location(
+        &self,
+        span: &SourceSpan,
+    ) -> Result<(SourceLocation, SourceLocation), SourceError> {
+        let source = self
+            .get(&span.source_id)
+            .ok_or(SourceError::UnknownSource)?;
+        Ok((source.location(span.start)?, source.location(span.end)?))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &SourceFile> {
+        self.sources.values()
+    }
 }
 
 impl SourceFile {
@@ -134,5 +175,37 @@ mod tests {
             SourceLocation { line: 2, column: 2 }
         );
         assert!(source.span(source.text.len(), source.text.len()).is_ok());
+    }
+
+    #[test]
+    fn source_collection_resolves_spans_by_source_and_rejects_conflicting_snapshots() {
+        let first = SourceFile::new("first", "first.dsl", "ø\r\ntext");
+        let second = SourceFile::new("second", "second.dsl", "another");
+        let mut sources = SourceCollection::default();
+        sources.insert(first.clone()).unwrap();
+        sources.insert(second.clone()).unwrap();
+        sources.insert(first.clone()).unwrap();
+
+        let span = second.span(0, 7).unwrap();
+        assert_eq!(sources.get(&second.id), Some(&second));
+        assert_eq!(
+            sources.location(&span).unwrap(),
+            (
+                SourceLocation { line: 1, column: 1 },
+                SourceLocation { line: 1, column: 8 }
+            )
+        );
+        assert_eq!(
+            sources.insert(SourceFile::new("first", "first.dsl", "changed")),
+            Err(SourceError::ConflictingSource)
+        );
+        assert_eq!(
+            sources.location(&SourceSpan {
+                source_id: SourceId("missing".into()),
+                start: 0,
+                end: 0,
+            }),
+            Err(SourceError::UnknownSource)
+        );
     }
 }

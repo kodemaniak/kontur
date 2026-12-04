@@ -7,14 +7,18 @@ Specify pure semantic validation of resolved architecture workspaces, including 
 ## Requirements
 
 ### Requirement: Pure semantic validation API
-The validator SHALL expose `validate(&Workspace) -> Vec<Diagnostic>`, returning an empty list for a valid workspace and semantic diagnostics otherwise. It SHALL depend only on the model and shared source/diagnostic types, not on parser syntax, projection, host APIs or rendering. It SHALL NOT mutate model records, resolve symbolic names or infer extra relationships; callers SHALL be able to test it on directly constructed model values.
+The validator SHALL retain `validate(&Workspace) -> Vec<Diagnostic>` for legacy standalone workspaces and expose `validate_composition(&ComposedModel) -> Vec<Diagnostic>` for composed input, returning an empty list for valid input and semantic diagnostics otherwise. It SHALL depend only on the model and shared source/diagnostic types, not on parser syntax, projection, host APIs or rendering. It SHALL NOT mutate model records, resolve symbolic names or infer extra relationships; callers SHALL be able to test it on directly constructed model values. Composition validation SHALL inspect every constituent workspace, not only members selected by the main view.
 
 #### Scenario: Validate a model without parsing
 - **WHEN** a caller constructs a resolved workspace satisfying the documented invariants
 - **THEN** validation returns no diagnostics without requiring the original DSL text or parser objects
 
+#### Scenario: Invalid unselected dependency
+- **WHEN** an imported workspace has an invalid resolved view whose elements are not selected in the main view
+- **THEN** composition validation reports its semantic error rather than declaring the composition valid
+
 ### Requirement: Enforce containment and resolved-reference invariants
-Every container SHALL have exactly one software-system parent; people and software systems SHALL NOT have container parents. Relationship endpoints and view references SHALL identify existing records even in workspaces built without the resolver. Violations SHALL return deterministic source-associated semantic diagnostics rather than panics or repaired data.
+Every container SHALL have exactly one software-system parent in its declaring workspace; people and software systems SHALL NOT have container parents. Relationship endpoints and view references SHALL identify existing records even in models built without the resolver. In composed models, endpoint and view lookups SHALL use constituent records collectively while enforcing visibility: a referenced element SHALL belong to the declaring workspace or a directly imported workspace. Transitive loading alone SHALL NOT grant visibility. Workspace IDs SHALL be nonempty, delimiter-safe and unique; each architectural ID SHALL agree with its declaring workspace and explicit local identifier. Main-workspace and import targets SHALL exist, and aliases SHALL be unique per importing workspace. Duplicate names/namespaces SHALL NOT be rejected. Cross-workspace containment SHALL NOT be permitted. Validation SHALL use only model/shared source/diagnostic types, without path interpretation, symbolic resolution, host I/O or mutation. Violations SHALL return deterministic source-associated semantic/composition diagnostics rather than panics or repaired data; duplicate workspace identities SHALL report both declarations before ambiguous lookup is used.
 
 #### Scenario: Invalid parent kind
 - **WHEN** a directly constructed container names a person as its parent
@@ -24,8 +28,28 @@ Every container SHALL have exactly one software-system parent; people and softwa
 - **WHEN** a directly constructed relationship refers to an absent element ID
 - **THEN** validation returns an invariant diagnostic rather than passing a dangling edge to projection
 
+#### Scenario: Valid cross-workspace endpoint
+- **WHEN** a Company-owned relationship refers to a local person and a directly imported Bookshop-owned container with a Bookshop-owned software-system parent
+- **THEN** composition validation accepts the endpoints without requiring that they all belong to Company
+
+#### Scenario: Forged composed ownership
+- **WHEN** a directly constructed composed model gives a container a parent from another workspace or declares an absent main workspace/import target
+- **THEN** validation returns diagnostics without reparenting or inventing workspace records
+
+#### Scenario: Duplicate resolved workspace identities
+- **WHEN** two directly constructed workspace records have the same WorkspaceId but non-overlapping local declaration IDs
+- **THEN** validation rejects the duplicate workspace identity and retains both declaration locations, regardless of differing names or namespaces
+
+#### Scenario: Transitive target is not directly visible
+- **WHEN** Company imports Bookshop, Bookshop imports Platform, and Company uses a Platform element without its own Platform import
+- **THEN** validation rejects the inaccessible use at its use span; adding Company's direct Platform import makes otherwise valid uses acceptable
+
+#### Scenario: Same metadata is not duplicate ownership
+- **WHEN** two workspace records have distinct source-derived identities but equal names, namespaces and local declaration IDs
+- **THEN** validation accepts them if their ownership, imports and semantic rules are otherwise valid
+
 ### Requirement: Validate explicit container-view semantics
-Each supported container view SHALL have a nonempty unique key, a software-system scope and an explicit selection consisting of people and containers. Explicitly selected containers MAY belong to another software system. The validator SHALL reject wrong-kind scopes, unsupported selected kinds and duplicate view keys; it SHALL NOT choose a default view, add wildcard members or calculate rendered membership.
+Each supported container view SHALL have a nonempty key unique within its declaring workspace, a software-system scope and an explicit selection consisting of people and containers. In a composed model, the scope and selected elements MAY belong to directly referenced external workspaces. The validator SHALL reject wrong-kind scopes, unsupported selected kinds and duplicate keys in one workspace; equal view keys in different workspaces SHALL NOT collide. It SHALL NOT choose a default view, add wildcard members or calculate rendered membership.
 
 #### Scenario: Scope is a person
 - **WHEN** a resolved container view uses a person's ID as its scope

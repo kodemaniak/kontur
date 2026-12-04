@@ -290,3 +290,32 @@ fn preview_service_rejects_oversized_result_frames() {
         "oversized result needs an operational diagnostic"
     );
 }
+
+#[test]
+fn preview_service_rejects_namespace_and_external_workspace_forms() {
+    let namespaced = dsl("test").replace(
+        "    !impliedRelationships false",
+        "    namespace \"acme.test\"\n    !impliedRelationships false",
+    );
+    let imported = dsl("test").replace(
+        "    !impliedRelationships false",
+        "    !external \"other.kontur\" as other\n    !impliedRelationships false",
+    );
+    let frames = [
+        frame(1, "file:///namespaced.dsl", &namespaced),
+        frame(2, "file:///imported.dsl", &imported),
+    ];
+    let (output, _) = run_service(&frames, false);
+    assert!(output.status.success());
+    let responses = responses(&output);
+    assert_eq!(responses.len(), 2);
+    for response in responses {
+        assert_eq!(response["result"]["schemaVersion"], 1);
+        assert_eq!(response["result"]["status"], "error");
+        assert_eq!(
+            response["result"]["diagnostics"][0]["code"],
+            "unsupported-feature"
+        );
+        assert!(response["result"]["diagnostics"][0]["location"].is_object());
+    }
+}

@@ -9,6 +9,9 @@ pub struct RelationshipId(pub String);
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ViewKey(pub String);
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct WorkspaceId(pub String);
+
 impl ElementId {
     pub fn as_str(&self) -> &str {
         &self.0
@@ -24,6 +27,12 @@ impl RelationshipId {
 impl ViewKey {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl WorkspaceId {
+    pub fn qualify(&self, local_id: &str) -> String {
+        format!("{}#{local_id}", self.0)
     }
 }
 
@@ -82,6 +91,30 @@ pub struct Workspace {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceDefinition {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub namespace: Option<String>,
+    pub name_source: SourceSpan,
+    pub workspace: Workspace,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceImport {
+    pub importer: WorkspaceId,
+    pub alias: String,
+    pub target: WorkspaceId,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposedModel {
+    pub main_workspace: WorkspaceId,
+    pub workspaces: Vec<WorkspaceDefinition>,
+    pub imports: Vec<WorkspaceImport>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SystemBoundary {
     pub id: ElementId,
     pub name: String,
@@ -96,5 +129,42 @@ pub struct ResolvedView {
     pub elements: Vec<Element>,
     pub boundaries: Vec<SystemBoundary>,
     pub relationships: Vec<Relationship>,
+    pub layout_direction: Option<LayoutDirection>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposedElement {
+    pub workspace_id: WorkspaceId,
+    pub element: Element,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposedBoundary {
+    pub workspace_id: WorkspaceId,
+    pub boundary: SystemBoundary,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposedRelationship {
+    pub workspace_id: WorkspaceId,
+    pub relationship: Relationship,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceInfo {
+    pub id: WorkspaceId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedComposedView {
+    pub main_workspace: WorkspaceId,
+    pub view_workspace: WorkspaceId,
+    pub workspaces: Vec<WorkspaceInfo>,
+    pub key: ViewKey,
+    pub scope_id: ElementId,
+    pub elements: Vec<ComposedElement>,
+    pub boundaries: Vec<ComposedBoundary>,
+    pub relationships: Vec<ComposedRelationship>,
     pub layout_direction: Option<LayoutDirection>,
 }

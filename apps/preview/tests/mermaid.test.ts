@@ -46,21 +46,28 @@ it('keeps hostile Mermaid and HTML punctuation inside escaped labels', () => {
   expect(definition).not.toContain('<svg');
 });
 
-it('marks external workspace provenance without adding workspace boxes', () => {
+it('marks external elements and boundaries with alias-only badges, not relationship labels', () => {
   const composed = {
     ...view,
     elements: view.elements.map((element, index) => ({
       ...element,
       workspaceId: index === 1 ? 'bookshop' : 'main',
     })),
-    boundaries: view.boundaries.map((boundary) => ({ ...boundary, workspaceId: 'main' })),
+    boundaries: view.boundaries.map((boundary, index) => ({ ...boundary, workspaceId: index === 0 ? 'bookshop' : 'main' })),
     relationships: view.relationships.map((relationship) => ({ ...relationship, workspaceId: 'main' })),
   };
   const definition = buildMermaidDefinition(composed, {
     mainWorkspaceId: 'main',
-    workspaces: [{ id: 'main', name: 'Company' }, { id: 'bookshop', name: 'Bookshop <external>' }],
+    imports: [
+      { workspaceId: 'bookshop', alias: 'bs' },
+      { workspaceId: 'bookshop', alias: 'catalog' },
+    ],
   });
   expect((definition.match(/^subgraph /gm) ?? [])).toHaveLength(view.boundaries.length);
-  expect(definition).toContain('Workspace: Bookshop &lt;external&gt;');
-  expect(definition).not.toContain('<external>');
+  expect(definition.match(/>bs<\/span>/g)).toHaveLength(2);
+  expect(definition.match(/>catalog<\/span>/g)).toHaveLength(2);
+  expect(definition.indexOf('>bs</span>')).toBeLessThan(definition.indexOf('>catalog</span>'));
+  expect(definition).not.toContain('Bookshop');
+  expect(definition).not.toContain('Workspace:');
+  expect(definition).not.toContain('Places an order ·');
 });

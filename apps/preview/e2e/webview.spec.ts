@@ -18,10 +18,11 @@ function exampleResult(): Extract<PreviewResult, { status: 'ok' }> {
 function composedExampleResult(): Extract<PreviewResult, { status: 'ok' }> {
   const legacy = exampleResult();
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     status: 'ok',
     mainWorkspaceId: 'company',
     workspaces: [{ id: 'company', name: 'Company' }, { id: 'bookshop', name: 'Bookshop' }],
+    imports: [{ workspaceId: 'bookshop', alias: 'bs' }],
     view: {
       ...legacy.view,
       elements: legacy.view.elements.map((element, index) => ({
@@ -194,7 +195,8 @@ test('restores the same document’s last valid result and viewport before annou
 
   await expect(page.locator('#diagram svg')).toBeVisible();
   await expect(page.locator('#diagram svg')).toHaveAttribute('viewBox', '15 20 300 180');
-  await expect(page.getByRole('button', { name: /in workspace Bookshop/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /imported as bs/ })).toHaveCount(1);
+  await expect(page.locator('#diagram')).toContainText('bs');
   expect(await page.evaluate(() => window.konturMessages)).toEqual([{ type: 'ready' }]);
 });
 

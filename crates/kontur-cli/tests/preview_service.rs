@@ -440,9 +440,9 @@ fn preview_service_compiles_namespaced_external_workspaces() {
     assert!(output.status.success());
     let responses = responses(&output);
     assert_eq!(responses.len(), 2);
-    assert_eq!(responses[0]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[0]["result"]["schemaVersion"], 4);
     assert_eq!(responses[0]["result"]["status"], "ok");
-    assert_eq!(responses[1]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[1]["result"]["schemaVersion"], 4);
     assert_eq!(responses[1]["result"]["status"], "ok");
     assert_eq!(responses[1]["result"]["view"]["key"], "dependency-view");
     assert_eq!(responses[1]["dependencies"].as_array().unwrap().len(), 2);
@@ -577,9 +577,9 @@ fn preview_service_returns_composed_failures_and_recovers_after_dependency_corre
     assert!(output.status.success());
     let responses = responses(&output);
     assert_eq!(responses.len(), 3);
-    assert_eq!(responses[0]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[0]["result"]["schemaVersion"], 4);
     assert_eq!(responses[0]["result"]["status"], "ok");
-    assert_eq!(responses[1]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[1]["result"]["schemaVersion"], 4);
     assert_eq!(responses[1]["result"]["status"], "error");
     assert_eq!(
         responses[1]["result"]["diagnostics"][0]["location"]["file"],

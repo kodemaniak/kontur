@@ -72,15 +72,34 @@ describe('Rust CLI transport contract', () => {
       'run', '--locked', '--quiet', '-p', 'kontur-cli', '--', 'preview-service',
     ], { cwd: root, encoding: 'utf8', input: `${JSON.stringify(request)}\n` });
     const response = parsePreviewResponse(output, { revision: request.revision, entryUri });
-    expect(response.result.schemaVersion).toBe(3);
+    expect(response.result.schemaVersion).toBe(4);
     expect(response.result.status).toBe('ok');
-    if (response.result.schemaVersion !== 3 || response.result.status !== 'ok') throw new Error('expected composed result');
+    if (response.result.schemaVersion !== 4 || response.result.status !== 'ok') throw new Error('expected composed result');
     expect(response.result.workspaces.length).toBeGreaterThan(1);
+    expect(response.result.imports).toEqual([
+      { workspaceId: '../bookshop/bookshop.dsl', alias: 'bs' },
+      { workspaceId: '../bookshop/platform.dsl', alias: 'platform' },
+    ]);
+    const orders = response.result.view.elements.find((element) => element.id === '../bookshop/bookshop.dsl#orders');
+    expect(orders?.source?.file).toBe(resolve(root, 'examples/external-workspaces/bookshop/bookshop.dsl'));
+    expect(orders?.source?.line).toBe(8);
     expect(response.dependencies.some(({ state, sourceId }) => state === 'loaded' && sourceId !== null)).toBe(true);
 
     const invalid = JSON.parse(output) as { result: { view: { elements: { workspaceId: string }[] } } };
     invalid.result.view.elements[0].workspaceId = 'not-a-workspace';
     expect(() => parsePreviewResponse(JSON.stringify(invalid), { revision: request.revision, entryUri })).toThrow(/workspace/i);
+
+    const invalidAlias = JSON.parse(output) as { result: { imports: { workspaceId: string; alias: string }[] } };
+    invalidAlias.result.imports[0].alias = '';
+    expect(() => parsePreviewResponse(JSON.stringify(invalidAlias), { revision: request.revision, entryUri })).toThrow(/alias/i);
+
+    const missingAliasTarget = JSON.parse(output) as { result: { imports: { workspaceId: string; alias: string }[] } };
+    missingAliasTarget.result.imports[0].workspaceId = 'not-a-workspace';
+    expect(() => parsePreviewResponse(JSON.stringify(missingAliasTarget), { revision: request.revision, entryUri })).toThrow(/workspace/i);
+
+    const oldSchema = JSON.parse(output) as { result: Record<string, unknown> };
+    oldSchema.result.schemaVersion = 3;
+    expect(() => parsePreviewResponse(JSON.stringify(oldSchema), { revision: request.revision, entryUri })).toThrow(/version/i);
   });
 
   it('rejects malformed JSON, incompatible versions, and mixed success/error fields', () => {

@@ -41,29 +41,40 @@ test('shows diagnostics without inventing a diagram for an initial invalid resul
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'false');
 });
 
-test('shows external workspace provenance accessibly without extra workspace boxes', async ({ page }) => {
+test('shows alias-only external badges accessibly without extra workspace boxes', async ({ page }) => {
   await openPresenter(page);
   const legacy = exampleResult();
   const composed = {
-    schemaVersion: 3 as const,
+    schemaVersion: 4 as const,
     status: 'ok' as const,
     mainWorkspaceId: 'company',
     workspaces: [{ id: 'company', name: 'Company' }, { id: 'bookshop', name: 'Bookshop' }],
+    imports: [
+      { workspaceId: 'bookshop', alias: 'bs' },
+      { workspaceId: 'bookshop', alias: 'catalog' },
+    ],
     view: {
       ...legacy.view,
       elements: legacy.view.elements.map((element, index) => ({
         ...element,
         workspaceId: index === 1 ? 'bookshop' : 'company',
       })),
-      boundaries: legacy.view.boundaries.map((boundary) => ({ ...boundary, workspaceId: 'company' })),
+      boundaries: legacy.view.boundaries.map((boundary, index) => ({
+        ...boundary, workspaceId: index === 0 ? 'bookshop' : 'company',
+      })),
       relationships: legacy.view.relationships.map((relationship) => ({ ...relationship, workspaceId: 'company' })),
     },
   } as Extract<PreviewResult, { status: 'ok' }>;
   await apply(page, 1, composed);
 
   await expect(page.locator('#diagram svg g.cluster')).toHaveCount(legacy.view.boundaries.length);
-  await expect(page.getByRole('button', { name: /in workspace Bookshop/ })).toHaveCount(1);
-  await expect(page.locator('#diagram')).toContainText('Workspace: Bookshop');
+  await expect(page.getByRole('button', { name: /imported as bs, catalog/ })).toHaveCount(2);
+  await expect(page.locator('#diagram')).toContainText('bs');
+  await expect(page.locator('#diagram')).toContainText('catalog');
+  await expect(page.locator('#diagram')).not.toContainText('Workspace: Bookshop');
+  const badge = page.locator('#diagram svg foreignObject span').filter({ hasText: /^bs$/ }).first();
+  await expect(badge).toBeVisible();
+  await expect.poll(() => badge.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(232, 238, 248)');
 });
 
 test('marks pending updates, retains last valid output on core and transport errors, and recovers', async ({ page }) => {

@@ -1,15 +1,20 @@
-import type { ResolvedViewDto, WorkspaceDto } from './contract';
+import type { ComposedViewDto, ResolvedViewDto, WorkspaceImportDto } from './contract';
 
 export function buildMermaidDefinition(
-  view: ResolvedViewDto,
-  provenance?: { mainWorkspaceId: string; workspaces: WorkspaceDto[] },
+  view: ResolvedViewDto | ComposedViewDto,
+  provenance?: { mainWorkspaceId: string; imports: WorkspaceImportDto[] },
 ): string {
-  const workspaceNames = new Map(provenance?.workspaces.map(({ id, name }) => [id, name]));
-  const hint = (item: { id: string; workspaceId?: string }) => {
-    const name = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
-      ? workspaceNames.get(item.workspaceId)
-      : undefined;
-    return name ? `Workspace: ${name}` : undefined;
+  const aliases = new Map<string, string[]>();
+  for (const { workspaceId, alias } of provenance?.imports ?? []) {
+    const workspaceAliases = aliases.get(workspaceId);
+    if (workspaceAliases) workspaceAliases.push(alias);
+    else aliases.set(workspaceId, [alias]);
+  }
+  const badges = (item: { id: string; workspaceId?: string }) => {
+    const items = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
+      ? aliases.get(item.workspaceId) ?? []
+      : [];
+    return items.map((alias) => `<span class="kontur-external-workspace-badge">${escapeHtml(alias)}</span>`).join(' ');
   };
   const elementIds = new Map(view.elements.map((element, index) => [element.id, `n${index}`]));
   const boundaryIds = new Map(view.boundaries.map((boundary, index) => [boundary.id, `s${index}`]));
@@ -18,14 +23,14 @@ export function buildMermaidDefinition(
 
   for (const boundary of view.boundaries) {
     const boundaryToken = boundaryIds.get(boundary.id)!;
-    const boundaryHint = hint(boundary);
+    const boundaryBadges = badges(boundary);
     definitions.push(
-      `subgraph ${boundaryToken}["${escapeHtml(boundary.name)}${boundaryHint ? `<br/>${escapeHtml(boundaryHint)}` : ''}"]`,
+      `subgraph ${boundaryToken}["${escapeHtml(boundary.name)}${boundaryBadges ? `<br/>${boundaryBadges}` : ''}"]`,
       'direction LR',
     );
     for (const element of view.elements.filter((candidate) => candidate.parentId === boundary.id)) {
       const id = elementIds.get(element.id)!;
-      definitions.push(`  ${id}["${elementLabel(element.kind, element.name, element.description, element.technology, hint(element))}"]`);
+      definitions.push(`  ${id}["${elementLabel(element.kind, element.name, element.description, element.technology, badges(element))}"]`);
       classes.container.push(id);
       if (element.tags.includes('Database')) classes.database.push(id);
     }
@@ -34,14 +39,13 @@ export function buildMermaidDefinition(
 
   for (const element of view.elements.filter((candidate) => candidate.kind === 'person')) {
     const id = elementIds.get(element.id)!;
-    definitions.push(`${id}["${elementLabel('person', element.name, element.description, element.technology, hint(element))}"]`);
+    definitions.push(`${id}["${elementLabel('person', element.name, element.description, element.technology, badges(element))}"]`);
     classes.person.push(id);
   }
 
   for (const relationship of view.relationships) {
     const label = escapeHtml([relationship.label, relationship.technology].filter(Boolean).join(' · '));
-    const relationshipHint = hint(relationship);
-    definitions.push(`${elementIds.get(relationship.sourceId)} -->|"${relationshipHint ? `${label} · ${escapeHtml(relationshipHint)}` : label}"| ${elementIds.get(relationship.targetId)}`);
+    definitions.push(`${elementIds.get(relationship.sourceId)} -->|"${label}"| ${elementIds.get(relationship.targetId)}`);
   }
 
   for (const [kind, ids] of Object.entries(classes)) {
@@ -55,11 +59,12 @@ export function buildMermaidDefinition(
   return definitions.join('\n');
 }
 
-function elementLabel(kind: string, name: string, description: string | null, technology: string | null, hint?: string): string {
-  return [kind.toUpperCase(), name, description, technology, hint]
+function elementLabel(kind: string, name: string, description: string | null, technology: string | null, badges: string): string {
+  const label = [kind.toUpperCase(), name, description, technology]
     .filter((line): line is string => typeof line === 'string' && line.length > 0)
     .map(escapeHtml)
     .join('<br/>');
+  return badges ? `${label}<br/>${badges}` : label;
 }
 
 function escapeHtml(text: string): string {

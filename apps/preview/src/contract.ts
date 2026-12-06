@@ -18,6 +18,7 @@ export type ComposedViewDto = Omit<ResolvedViewDto, 'elements' | 'boundaries' | 
   relationships: (RelationshipDto & { workspaceId: string })[];
 };
 export type WorkspaceDto = { id: string; name: string };
+export type WorkspaceImportDto = { workspaceId: string; alias: string };
 export type DiagnosticDto = {
   code: string; severity: 'error' | 'warning'; message: string;
   location: LocationDto | null; related?: { message: string; location: LocationDto | null }[];
@@ -25,8 +26,8 @@ export type DiagnosticDto = {
 export type PreviewResult =
   | { schemaVersion: 1; status: 'ok'; view: ResolvedViewDto }
   | { schemaVersion: 1; status: 'error'; diagnostics: DiagnosticDto[] }
-  | { schemaVersion: 3; status: 'ok'; mainWorkspaceId: string; workspaces: WorkspaceDto[]; view: ComposedViewDto }
-  | { schemaVersion: 3; status: 'error'; diagnostics: DiagnosticDto[] };
+  | { schemaVersion: 4; status: 'ok'; mainWorkspaceId: string; workspaces: WorkspaceDto[]; imports: WorkspaceImportDto[]; view: ComposedViewDto }
+  | { schemaVersion: 4; status: 'error'; diagnostics: DiagnosticDto[] };
 
 const diagnosticCodes = new Set([
   'syntax', 'unsupported-feature', 'duplicate-identifier', 'unknown-reference',
@@ -46,7 +47,7 @@ export function parsePreviewJson(text: string): PreviewResult {
 function validateResult(value: unknown): PreviewResult {
   const result = record(value, 'result');
   assertInteger(result.schemaVersion, 'schemaVersion');
-  if (result.schemaVersion !== 1 && result.schemaVersion !== 3) throw new TypeError('Unsupported preview schema version.');
+  if (result.schemaVersion !== 1 && result.schemaVersion !== 4) throw new TypeError('Unsupported preview schema version.');
 
   if (result.status === 'error') {
     exactKeys(result, ['schemaVersion', 'status', 'diagnostics']);
@@ -61,7 +62,7 @@ function validateResult(value: unknown): PreviewResult {
     exactKeys(result, ['schemaVersion', 'status', 'view']);
     validateView(result.view, false);
   } else {
-    exactKeys(result, ['schemaVersion', 'status', 'mainWorkspaceId', 'workspaces', 'view']);
+    exactKeys(result, ['schemaVersion', 'status', 'mainWorkspaceId', 'workspaces', 'imports', 'view']);
     const mainId = assertString(result.mainWorkspaceId, 'mainWorkspaceId');
     if (!Array.isArray(result.workspaces) || result.workspaces.length === 0) throw new TypeError('Composed result must include workspaces.');
     const workspaceIds = new Set<string>();
@@ -74,6 +75,16 @@ function validateResult(value: unknown): PreviewResult {
       workspaceIds.add(id);
     }
     if (!workspaceIds.has(mainId)) throw new TypeError('mainWorkspaceId is absent from workspaces.');
+    if (!Array.isArray(result.imports)) throw new TypeError('Composed result must include imports.');
+    const aliases = new Set<string>();
+    for (const value of result.imports) {
+      const imported = record(value, 'import');
+      exactKeys(imported, ['workspaceId', 'alias']);
+      validateWorkspaceId(imported.workspaceId, workspaceIds);
+      const alias = assertString(imported.alias, 'import.alias');
+      if (aliases.has(alias)) throw new TypeError(`Duplicate import alias: ${alias}`);
+      aliases.add(alias);
+    }
     validateView(result.view, true, workspaceIds);
   }
   return result as PreviewResult;

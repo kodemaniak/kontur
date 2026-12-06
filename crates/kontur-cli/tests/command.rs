@@ -53,7 +53,7 @@ fn namespace_only_entry_uses_schema_three_and_source_ids() {
     let (status, json) = invoke(&["view", &path, "--view", "main"]);
     let _ = fs::remove_file(&path);
     assert_eq!(status, 0, "{json}");
-    assert_eq!(json["schemaVersion"], 3);
+    assert_eq!(json["schemaVersion"], 4);
     let filename = std::path::Path::new(&path)
         .file_name()
         .unwrap()
@@ -64,7 +64,7 @@ fn namespace_only_entry_uses_schema_three_and_source_ids() {
 }
 
 #[test]
-fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provenance() {
+fn composed_view_uses_schema_four_and_reports_direct_import_aliases() {
     let root = std::env::temp_dir().join(format!("kontur-compose-cli-{}", std::process::id()));
     let company_dir = root.join("company");
     let bookshop_dir = root.join("bookshop");
@@ -79,6 +79,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         r#"workspace "Company" {
     namespace "acme.company"
     !external "../bookshop/bookshop.dsl" as bs
+    !external "../bookshop/bookshop.dsl" as bookstore
     !impliedRelationships false
     model {
         customer = person "Customer"
@@ -141,7 +142,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(invisible_status, 1);
-    assert_eq!(invisible["schemaVersion"], 3);
+    assert_eq!(invisible["schemaVersion"], 4);
 
     let company_with_direct_import = fs::read_to_string(&company).unwrap().replace(
         "!external \"../bookshop/bookshop.dsl\" as bs",
@@ -154,7 +155,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(denied_status, 1);
-    assert_eq!(denied["schemaVersion"], 3);
+    assert_eq!(denied["schemaVersion"], 4);
     assert_eq!(denied["status"], "error");
     assert_eq!(denied["diagnostics"][0]["code"], "host");
 
@@ -170,9 +171,17 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(status, 0, "{json}");
-    assert_eq!(json["schemaVersion"], 3);
     assert_eq!(json["status"], "ok");
     assert_eq!(json["mainWorkspaceId"], "company.dsl");
+    assert_eq!(
+        json["imports"],
+        serde_json::json!([
+            { "workspaceId": "../bookshop/bookshop.dsl", "alias": "bs" },
+            { "workspaceId": "../bookshop/platform.dsl", "alias": "platform" },
+            { "workspaceId": "../bookshop/bookshop.dsl", "alias": "bookstore" }
+        ])
+    );
+    assert_eq!(json["schemaVersion"], 4);
     assert_eq!(json["workspaces"].as_array().unwrap().len(), 3);
     assert_eq!(json["view"]["elements"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -203,7 +212,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(standalone_status, 0, "{standalone}");
-    assert_eq!(standalone["schemaVersion"], 3);
+    assert_eq!(standalone["schemaVersion"], 4);
     assert_eq!(standalone["workspaces"].as_array().unwrap().len(), 2);
     assert!(
         standalone["workspaces"]
@@ -232,7 +241,10 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(status, 0, "{unicode}");
-    let customer_line = company_unicode.lines().nth(6).unwrap();
+    let customer_line = company_unicode
+        .lines()
+        .find(|line| line.contains("customer = person"))
+        .unwrap();
     assert_eq!(
         unicode["view"]["elements"][0]["source"]["endColumn"],
         customer_line.chars().count() + 1
@@ -254,7 +266,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
         &elsewhere,
     );
     assert_eq!(status, 0, "{collision}");
-    assert_eq!(collision["schemaVersion"], 3);
+    assert_eq!(collision["schemaVersion"], 4);
     assert_eq!(collision["workspaces"].as_array().unwrap().len(), 3);
 
     fs::write(&bookshop, "// Δ imported source\r\nworkspace \"broken").unwrap();
@@ -271,7 +283,7 @@ fn composed_view_uses_schema_three_and_reports_canonical_cross_workspace_provena
     );
     let _ = fs::remove_dir_all(&root);
     assert_eq!(status, 1);
-    assert_eq!(error["schemaVersion"], 3);
+    assert_eq!(error["schemaVersion"], 4);
     assert_eq!(error["status"], "error");
     assert!(
         error["diagnostics"][0]["location"]["file"]

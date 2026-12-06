@@ -115,9 +115,11 @@ fn compile_composition_request(request: PreviewRequest) -> Result<PreviewRespons
             let result = if is_composed {
                 match sole_view_key(&entry_unit.workspace.views) {
                     Ok(key) => match compile_composed_view(&loaded.composition, &key) {
-                        Ok(view) => {
-                            ServiceResult::Composed(ComposedResult::success(&view, &loaded.sources))
-                        }
+                        Ok(view) => ServiceResult::Composed(ComposedResult::success(
+                            &view,
+                            &loaded.composition,
+                            &loaded.sources,
+                        )),
                         Err(diagnostics) => ServiceResult::Composed(ComposedResult::failure(
                             &diagnostics,
                             &loaded.sources,
@@ -452,7 +454,11 @@ fn run(args: &[String]) -> (i32, CliResult) {
         return match compile_composed_view(&loaded.composition, &ViewKey(view_key)) {
             Ok(view) => (
                 0,
-                CliResult::Composed(ComposedResult::success(&view, &loaded.sources)),
+                CliResult::Composed(ComposedResult::success(
+                    &view,
+                    &loaded.composition,
+                    &loaded.sources,
+                )),
             ),
             Err(diagnostics) => (
                 1,

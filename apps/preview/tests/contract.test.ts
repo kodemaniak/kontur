@@ -7,6 +7,8 @@ import { parsePreviewJson, type PreviewResult } from '../src/contract';
 import { parsePreviewResponse } from '../src/serviceContract';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const actualSourceUri = pathToFileURL(resolve(root, 'examples/orders-payments/workspace.dsl')).toString();
+const actualDependencies = [{ documentUri: actualSourceUri, state: 'loaded' as const, sourceId: 'workspace.dsl' }];
 let actualRustOutput = '';
 let actual!: PreviewResult;
 
@@ -38,20 +40,47 @@ describe('Rust CLI transport contract', () => {
   it('accepts the actual Rust preview-service envelope and preserves identities and source locations', () => {
     const dslPath = resolve(root, 'examples/orders-payments/workspace.dsl');
     const documentUri = pathToFileURL(dslPath).toString();
-    const request = { schemaVersion: 1, revision: 17, documentUri, text: readFileSync(dslPath, 'utf8') };
+    const request = {
+      schemaVersion: 2, revision: 17, entryUri: documentUri,
+      documents: [{ documentUri, text: readFileSync(dslPath, 'utf8') }], allowedRoots: [],
+    };
     const output = execFileSync('cargo', [
       'run', '--locked', '--quiet', '-p', 'kontur-cli', '--', 'preview-service',
     ], { cwd: root, encoding: 'utf8', input: `${JSON.stringify(request)}\n` });
-    const response = parsePreviewResponse(output, { revision: request.revision, documentUri });
+    const response = parsePreviewResponse(output, { revision: request.revision, entryUri: documentUri });
 
     expect(response.revision).toBe(17);
-    expect(response.documentUri).toBe(documentUri);
+    expect(response.entryUri).toBe(documentUri);
     expect(response.result.status).toBe('ok');
     if (response.result.status !== 'ok' || actual.status !== 'ok') throw new Error('expected a successful view');
     expect(response.result.view.elements.map(({ id }) => id)).toEqual(actual.view.elements.map(({ id }) => id));
     expect(response.result.view.relationships.map(({ id }) => id)).toEqual(actual.view.relationships.map(({ id }) => id));
-    expect(response.result.view.relationships[0].source?.file).toBe(documentUri);
+    expect(response.result.view.relationships[0].source?.file).toBe(dslPath);
     expect(response.result.view.relationships[0].source?.line).toBe(26);
+  });
+
+  it('accepts actual Rust composed ownership and rejects unknown workspace ownership', () => {
+    const entry = resolve(root, 'examples/external-workspaces/company/company.dsl');
+    const bookshop = resolve(root, 'examples/external-workspaces/bookshop');
+    const entryUri = pathToFileURL(entry).toString();
+    const request = {
+      schemaVersion: 2, revision: 23, entryUri,
+      documents: [{ documentUri: entryUri, text: readFileSync(entry, 'utf8') }],
+      allowedRoots: [pathToFileURL(bookshop).toString()],
+    };
+    const output = execFileSync('cargo', [
+      'run', '--locked', '--quiet', '-p', 'kontur-cli', '--', 'preview-service',
+    ], { cwd: root, encoding: 'utf8', input: `${JSON.stringify(request)}\n` });
+    const response = parsePreviewResponse(output, { revision: request.revision, entryUri });
+    expect(response.result.schemaVersion).toBe(3);
+    expect(response.result.status).toBe('ok');
+    if (response.result.schemaVersion !== 3 || response.result.status !== 'ok') throw new Error('expected composed result');
+    expect(response.result.workspaces.length).toBeGreaterThan(1);
+    expect(response.dependencies.some(({ state, sourceId }) => state === 'loaded' && sourceId !== null)).toBe(true);
+
+    const invalid = JSON.parse(output) as { result: { view: { elements: { workspaceId: string }[] } } };
+    invalid.result.view.elements[0].workspaceId = 'not-a-workspace';
+    expect(() => parsePreviewResponse(JSON.stringify(invalid), { revision: request.revision, entryUri })).toThrow(/workspace/i);
   });
 
   it('rejects malformed JSON, incompatible versions, and mixed success/error fields', () => {
@@ -91,8 +120,8 @@ describe('Rust CLI transport contract', () => {
   });
 
   it('accepts a correlated service response and rejects a mismatched revision', () => {
-    const expected = { revision: 7, documentUri: 'file:///workspace.dsl' };
-    const response = { schemaVersion: 1, ...expected, result: actual };
+    const expected = { revision: 7, entryUri: 'file:///workspace.dsl' };
+    const response = { schemaVersion: 2, ...expected, result: actual, dependencies: actualDependencies };
     expect(parsePreviewResponse(JSON.stringify(response), expected)).toEqual(response);
     expect(() => parsePreviewResponse(
       JSON.stringify({ ...response, revision: 8 }), expected,
@@ -100,16 +129,16 @@ describe('Rust CLI transport contract', () => {
   });
 
   it('rejects a service response for a different document URI', () => {
-    const expected = { revision: 7, documentUri: 'file:///workspace.dsl' };
-    const response = { schemaVersion: 1, ...expected, result: actual };
+    const expected = { revision: 7, entryUri: 'file:///workspace.dsl' };
+    const response = { schemaVersion: 2, ...expected, result: actual, dependencies: actualDependencies };
     expect(() => parsePreviewResponse(
-      JSON.stringify({ ...response, documentUri: 'file:///other.dsl' }), expected,
+      JSON.stringify({ ...response, entryUri: 'file:///other.dsl' }), expected,
     )).toThrow(/URI|document|correlat/i);
   });
 
   it('rejects a corrupted nested preview result', () => {
-    const expected = { revision: 7, documentUri: 'file:///workspace.dsl' };
-    const response = { schemaVersion: 1, ...expected, result: actual };
+    const expected = { revision: 7, entryUri: 'file:///workspace.dsl' };
+    const response = { schemaVersion: 2, ...expected, result: actual, dependencies: actualDependencies };
     expect(() => parsePreviewResponse(
       JSON.stringify({ ...response, result: { schemaVersion: 1, status: 'ok', view: {} } }), expected,
     )).toThrow(/result|view|shape/i);

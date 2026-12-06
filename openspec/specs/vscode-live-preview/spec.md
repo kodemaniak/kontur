@@ -7,22 +7,26 @@ Specify the document-bound VS Code preview command, unsaved snapshot scheduling,
 ## Requirements
 
 ### Requirement: Document-bound preview command
-The extension SHALL register `kontur.openPreview` with title `Kontur: Open Preview` for an active local file-backed `.dsl` document. It SHALL open one preview beside that document and bind the session to its URI. Repeating the command for the bound document SHALL reveal the existing preview without adding a process. Opening another supported document explicitly SHALL replace the session and clear the prior document's presentation; editor focus changes alone SHALL NOT retarget it. Missing/unsupported documents SHALL produce a useful message without spawning Rust. The extension SHALL NOT modify source files.
+The extension SHALL register `kontur.openPreview` with title `Kontur: Open Preview` for an active existing local `.dsl` or `.kontur` document. It SHALL open one preview beside it and bind the session to its entry URI, not its editor tab lifetime. Repeating the command for the entry SHALL reveal/reuse it without another process. Explicitly opening another supported entry SHALL replace the session and clear prior presentation; focus changes and source navigation SHALL NOT retarget it. Closing an editor SHALL NOT close the preview. Unsupported inputs SHALL explain requirements without spawning Rust. Source files SHALL NOT be modified.
 
 #### Scenario: Open beside the selected source
-- **WHEN** a supported DSL document is active and the command is invoked
-- **THEN** a side-by-side preview displays that document's sole view, and invoking the command again reuses it
+- **WHEN** Open Preview is invoked on a supported entry
+- **THEN** its main workspace's sole view appears beside it and repeated invocation reuses the session
 
 #### Scenario: Focus is not document selection
-- **WHEN** a bound preview exists and focus moves to another editor or the webview
-- **THEN** the preview continues to follow its original document until an explicit Open Preview command selects another supported document
+- **WHEN** focus moves to an external source or the webview
+- **THEN** the preview remains attached to its entry until an explicit command selects another entry
 
 #### Scenario: Unsupported command context
-- **WHEN** the command is invoked without an active local `.dsl` document
-- **THEN** it explains the supported input and creates neither a preview session nor a native process
+- **WHEN** the command is invoked without a supported existing local source
+- **THEN** it explains requirements without spawning Rust
+
+#### Scenario: Editor closure retains the preview
+- **WHEN** the entry or dependency editor closes
+- **THEN** the preview remains and a fresh revision uses remaining buffers with disk fallback
 
 ### Requirement: Unsaved snapshot updates with bounded pending work
-The extension SHALL read the bound `TextDocument` initially and on relevant content changes, including unsaved changes. It SHALL debounce edits for a short fixed delay, without requiring a save, filesystem watcher, manual reload or view-key configuration. It SHALL invalidate the displayed revision immediately on an edit, allow at most one service request in flight, and retain only the newest pending snapshot. Intermediate edits SHALL NOT create an unbounded request queue. Changes to unrelated documents SHALL NOT trigger compilation.
+The extension SHALL capture immutable open local `.dsl`/`.kontur` document text snapshots and trusted allowed roots for each request. Entry/dependency edits SHALL immediately invalidate the composition revision, debounce compilation without requiring save and preserve at most one in-flight request plus the newest pending snapshot. While discovery is unsettled, supported document changes SHALL conservatively invalidate potentially affected requests; after discovery, unrelated documents SHALL NOT trigger compilation. Buffer snapshots SHALL take precedence over disk events. Snapshot capture and relevant document-version checks SHALL prevent edits made during dependency discovery from being lost.
 
 #### Scenario: Unsaved relationship update
 - **WHEN** the example's relationship label is edited and the debounce elapses without saving
@@ -30,7 +34,11 @@ The extension SHALL read the bound `TextDocument` initially and on relevant cont
 
 #### Scenario: Rapid edits coalesce
 - **WHEN** several changes occur while a request is in flight
-- **THEN** the old request completes without spawning more processes and only the newest remaining snapshot is subsequently submitted
+- **THEN** only the newest pending composition is submitted next and no additional process is spawned
+
+#### Scenario: New import reaches an unsaved buffer
+- **WHEN** the entry introduces an import of an already open file whose text differs from disk
+- **THEN** compilation uses that buffer and any subsequent relevant edit supersedes the in-flight result
 
 ### Requirement: Newest revision controls visible output
 The extension SHALL correlate responses to the active session, document URI and requested revision, and discard superseded responses. The presenter SHALL invalidate pending renders on newer updates or host failures and check render generation before committing an SVG. A response that was current when sent but obsolete after an unsent newer edit SHALL NOT be accepted. Old successes and errors SHALL NOT overwrite the current session's status or diagram.
@@ -55,7 +63,7 @@ The extension SHALL initialize the HTML shell once and deliver updates through v
 - **THEN** the prior valid diagram and viewport are restored with the current stale/error indication rather than an empty or apparently current diagram
 
 ### Requirement: Managed native-process lifecycle
-The extension SHALL start exactly one bundled `kontur preview-service` child per active preview session using an argument array and no shell. It SHALL enforce a 30-second response deadline and bound retained stderr to 64 KiB while draining both streams. Spawn failure, unexpected exit, protocol failure or timeout SHALL stop the child and produce an actionable preview error without losing last-valid output. A repeated Open Preview command for the same document after a service failure SHALL explicitly restart processing of the latest buffer without a restart loop. Panel disposal, document closure, session replacement and extension deactivation SHALL cancel work/listeners and terminate the child within a bounded shutdown period; callbacks from disposed sessions SHALL have no effect.
+The extension SHALL start exactly one bundled `kontur preview-service` per session using an argument array and no shell. It SHALL retain the 30-second response deadline and bounded 64 KiB stderr while draining streams. Spawn, exit, timeout and protocol failures SHALL stop the child, show actionable errors and retain last-valid output as stale. Repeating Open Preview for the entry after failure SHALL explicitly restart once using latest snapshots, without a restart loop. Panel disposal, session replacement and extension deactivation SHALL cancel work, timers, watchers/listeners and terminate the child within a bounded period; editor closure alone SHALL NOT dispose it. Disposed callbacks SHALL have no effect.
 
 #### Scenario: Close while compilation is running
 - **WHEN** the preview closes with an active request or queued debounce
@@ -64,6 +72,36 @@ The extension SHALL start exactly one bundled `kontur preview-service` child per
 #### Scenario: Service fails and the user retries
 - **WHEN** the service crashes or exceeds the response deadline after a valid diagram, and the user invokes Open Preview again
 - **THEN** the failure leaves that diagram visibly stale and the explicit retry starts one replacement service with the current text
+
+### Requirement: Trusted composition roots
+Allowed roots SHALL comprise the entry directory and trusted local VS Code workspace folders. Imports SHALL NOT expand permission. Outside-root diagnostics SHALL explain adding the sibling repository as a workspace folder. Workspace folder changes SHALL invalidate and recompile with updated roots. Restricted Mode SHALL remain unsupported; only packaged native code SHALL access files, never the webview.
+
+#### Scenario: Sibling repository permission
+- **WHEN** an import targets a sibling checkout outside the entry directory
+- **THEN** loading succeeds only if a trusted workspace folder grants access; adding that folder triggers a retry without changing source paths
+
+#### Scenario: Root permission is removed
+- **WHEN** a workspace folder granting dependency access is removed
+- **THEN** current mappings are invalidated and the next compilation enforces the narrower roots
+
+### Requirement: Failure-aware dependency watching
+The extension SHALL watch loaded and permitted missing/unreadable targets reported by Rust, including on failures. Creation, deletion, modification and relevant ancestor creation SHALL invalidate the revision and schedule recompilation. Denied targets SHALL NOT be watched outside roots. Watch replacement SHALL cover load-to-watch races through an establishing recheck and retain last-valid dependency coverage during failure. Successful replacement SHALL remove obsolete watches. Opening/closing participating documents SHALL reevaluate buffer precedence.
+
+#### Scenario: Create a missing dependency
+- **WHEN** a failed import's permitted missing file, or its missing parent directories and file, are created
+- **THEN** the extension retries automatically and can recover without editing the entry
+
+#### Scenario: Dependency deletion and recovery
+- **WHEN** a loaded dependency is deleted and recreated with valid source
+- **THEN** the prior diagram becomes stale on deletion and the preview recovers on recreation
+
+#### Scenario: Disk event does not overwrite editor text
+- **WHEN** an open dependency has unsaved text and a watcher reports a disk change
+- **THEN** compilation still uses the editor snapshot and never saves or replaces it
+
+#### Scenario: Watch installation race
+- **WHEN** a newly discovered file changes between loading and establishment of its watcher
+- **THEN** a watch-set establishing recheck observes current content without an endless self-triggering compilation loop
 
 ### Requirement: Restricted webview and process capabilities
 The webview SHALL load only packaged required resources through VS Code resource URIs and restricted local resource roots under a restrictive content security policy. It SHALL use validated message passing rather than direct filesystem/process access or a local HTTP API. Messages or DSL content SHALL NOT select executable paths, issue arbitrary commands, read arbitrary files or inject executable HTML/script. The initial extension SHALL declare untrusted workspaces unsupported, letting VS Code prevent activation there.

@@ -47,16 +47,16 @@ Error diagnostics carry a stable `code`, `severity`, `message`, nullable source 
 
 ## VS Code preview service
 
-The VS Code extension starts the packaged `kontur preview-service` executable as a managed child process, without a shell. It reads UTF-8 JSON Lines from stdin and writes one response line to stdout for each request. It does no file, network or renderer I/O; the host supplies the current unsaved document text.
+The VS Code extension starts the packaged `kontur preview-service` executable as a managed child process, without a shell. The service reads UTF-8 JSON Lines from stdin and writes one response line to stdout for each request. It reuses the native local loader and shared semantic pipeline; it does no rendering or source writes.
 
-Request envelope version 1 is strict and rejects unknown fields:
+Request envelope version 2 is strict and rejects unknown fields:
 
 ```json
-{"schemaVersion":1,"revision":1,"documentUri":"file:///workspace/model.dsl","text":"workspace \"Example\" { ... }"}
+{"schemaVersion":2,"revision":1,"entryUri":"file:///workspace/model.dsl","documents":[{"documentUri":"file:///workspace/model.dsl","text":"workspace \"Example\" { ... }"}],"allowedRoots":["file:///workspace"]}
 ```
 
-`revision` must be a positive JavaScript-safe integer and `documentUri` must be nonempty. Each request and response line is limited to 5 MiB. The service handles requests in order; the host matches responses using both `revision` and `documentUri` and discards superseded results.
+The entry URI and all document/root URIs must be local absolute `file:` URIs without query or fragment. The host passes complete snapshots of open `.dsl`/`.kontur` documents, but the loader uses them only for reachable existing files; reachable closed files fall back to disk and unrelated snapshots are ignored. Allowed roots are the entry directory plus trusted local workspace folders. They grant access but do not change importer-relative resolution. The loader retains its 5 MiB per-file, 20 MiB distinct-text, 128-source and 32-edge depth limits. Requests and responses are bounded to 128 MiB; revisions are positive JavaScript-safe integers. The service handles requests sequentially, and the host discards superseded results.
 
-Responses echo `schemaVersion`, `revision` and `documentUri`. `result` uses the CLI result shape above: `status: "ok"` includes the selected view, while `status: "error"` includes DSL diagnostics. A DSL error is a normal response and does not stop the service. Malformed JSON/envelopes, unsupported protocol versions, invalid envelope values, incomplete/oversized frames, or output failures terminate the process with exit code 2 and a message on stderr; stdout contains no non-protocol text. EOF on stdin is a clean shutdown.
+Responses echo `schemaVersion`, `revision` and `entryUri`, and include dependency records (`loaded`, `missing` or `unreadable`) for watcher recovery. A result is schema 1 for a single unnamespaced file or schema 3 for a namespaced/composed workspace. Failures retain discovered dependencies and source locations. Missing targets are exposed for watching only when their nearest existing canonical directory is permitted. DSL errors are normal responses; malformed JSON/envelopes, unsupported versions, invalid URI/snapshot values, incomplete/oversized frames or output failures terminate the process with exit code 2 and a message on stderr. EOF is clean.
 
-The preview service and extension currently support one local `.dsl` file with one declared container view and reject namespace/import forms in their text-only protocol. Native CLI composition does not imply VS Code multi-file input. The Linux x64 package bundles both this service and all browser assets, so running the extension does not require Cargo, a separately installed Node.js, a local server or network access.
+The preview remains bound to one local `.dsl` or `.kontur` entry and its sole container view. It follows reachable dependency edits, external file changes and missing-file recovery, and maps visible declarations to their actual source files. The Linux x64 package bundles the service and browser assets and needs no Cargo, separately installed Node.js, local server or network access at runtime.

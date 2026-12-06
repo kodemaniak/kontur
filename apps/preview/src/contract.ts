@@ -12,13 +12,21 @@ export type ResolvedViewDto = {
   key: string; scopeId: string; elements: ElementDto[]; boundaries: BoundaryDto[];
   relationships: RelationshipDto[]; layoutDirection: 'lr' | null;
 };
+export type ComposedViewDto = Omit<ResolvedViewDto, 'elements' | 'boundaries' | 'relationships'> & {
+  elements: (ElementDto & { workspaceId: string })[];
+  boundaries: (BoundaryDto & { workspaceId: string })[];
+  relationships: (RelationshipDto & { workspaceId: string })[];
+};
+export type WorkspaceDto = { id: string; name: string };
 export type DiagnosticDto = {
   code: string; severity: 'error' | 'warning'; message: string;
   location: LocationDto | null; related?: { message: string; location: LocationDto | null }[];
 };
 export type PreviewResult =
   | { schemaVersion: 1; status: 'ok'; view: ResolvedViewDto }
-  | { schemaVersion: 1; status: 'error'; diagnostics: DiagnosticDto[] };
+  | { schemaVersion: 1; status: 'error'; diagnostics: DiagnosticDto[] }
+  | { schemaVersion: 3; status: 'ok'; mainWorkspaceId: string; workspaces: WorkspaceDto[]; view: ComposedViewDto }
+  | { schemaVersion: 3; status: 'error'; diagnostics: DiagnosticDto[] };
 
 const diagnosticCodes = new Set([
   'syntax', 'unsupported-feature', 'duplicate-identifier', 'unknown-reference',
@@ -38,7 +46,7 @@ export function parsePreviewJson(text: string): PreviewResult {
 function validateResult(value: unknown): PreviewResult {
   const result = record(value, 'result');
   assertInteger(result.schemaVersion, 'schemaVersion');
-  if (result.schemaVersion !== 1) throw new TypeError('Unsupported preview schema version.');
+  if (result.schemaVersion !== 1 && result.schemaVersion !== 3) throw new TypeError('Unsupported preview schema version.');
 
   if (result.status === 'error') {
     exactKeys(result, ['schemaVersion', 'status', 'diagnostics']);
@@ -49,12 +57,29 @@ function validateResult(value: unknown): PreviewResult {
     return result as PreviewResult;
   }
   if (result.status !== 'ok') throw new TypeError('Result status must be "ok" or "error".');
-  exactKeys(result, ['schemaVersion', 'status', 'view']);
-  validateView(result.view);
+  if (result.schemaVersion === 1) {
+    exactKeys(result, ['schemaVersion', 'status', 'view']);
+    validateView(result.view, false);
+  } else {
+    exactKeys(result, ['schemaVersion', 'status', 'mainWorkspaceId', 'workspaces', 'view']);
+    const mainId = assertString(result.mainWorkspaceId, 'mainWorkspaceId');
+    if (!Array.isArray(result.workspaces) || result.workspaces.length === 0) throw new TypeError('Composed result must include workspaces.');
+    const workspaceIds = new Set<string>();
+    for (const value of result.workspaces) {
+      const workspace = record(value, 'workspace');
+      exactKeys(workspace, ['id', 'name']);
+      const id = assertString(workspace.id, 'workspace.id');
+      assertString(workspace.name, 'workspace.name');
+      if (workspaceIds.has(id)) throw new TypeError(`Duplicate workspace ID: ${id}`);
+      workspaceIds.add(id);
+    }
+    if (!workspaceIds.has(mainId)) throw new TypeError('mainWorkspaceId is absent from workspaces.');
+    validateView(result.view, true, workspaceIds);
+  }
   return result as PreviewResult;
 }
 
-function validateView(value: unknown): void {
+function validateView(value: unknown, composed: boolean, workspaceIds?: ReadonlySet<string>): void {
   const view = record(value, 'view');
   exactKeys(view, ['key', 'scopeId', 'elements', 'boundaries', 'relationships', 'layoutDirection']);
   assertString(view.key, 'view.key');
@@ -71,7 +96,8 @@ function validateView(value: unknown): void {
   const parents = new Map<string, string>();
   for (const value of view.elements) {
     const element = record(value, 'element');
-    exactKeys(element, ['id', 'kind', 'name', 'description', 'technology', 'tags', 'parentId', 'source']);
+    exactKeys(element, ['id', 'kind', 'name', 'description', 'technology', 'tags', 'parentId', 'source'], composed ? ['workspaceId'] : []);
+    if (composed) validateWorkspaceId(element.workspaceId, workspaceIds);
     addUnique(ids, element.id, 'element');
     selected.add(element.id as string);
     assertString(element.name, 'element.name');
@@ -93,7 +119,8 @@ function validateView(value: unknown): void {
   const boundaryIds = new Set<string>();
   for (const value of view.boundaries) {
     const boundary = record(value, 'boundary');
-    exactKeys(boundary, ['id', 'name', 'description', 'source']);
+    exactKeys(boundary, ['id', 'name', 'description', 'source'], composed ? ['workspaceId'] : []);
+    if (composed) validateWorkspaceId(boundary.workspaceId, workspaceIds);
     addUnique(ids, boundary.id, 'boundary');
     boundaryIds.add(boundary.id as string);
     assertString(boundary.name, 'boundary.name');
@@ -106,7 +133,8 @@ function validateView(value: unknown): void {
 
   for (const value of view.relationships) {
     const relationship = record(value, 'relationship');
-    exactKeys(relationship, ['id', 'sourceId', 'targetId', 'label', 'technology', 'source']);
+    exactKeys(relationship, ['id', 'sourceId', 'targetId', 'label', 'technology', 'source'], composed ? ['workspaceId'] : []);
+    if (composed) validateWorkspaceId(relationship.workspaceId, workspaceIds);
     addUnique(ids, relationship.id, 'relationship');
     assertString(relationship.label, 'relationship.label');
     assertNullableString(relationship.technology, 'relationship.technology');
@@ -116,6 +144,11 @@ function validateView(value: unknown): void {
     }
     validateNullableLocation(relationship.source, 'relationship.source');
   }
+}
+
+function validateWorkspaceId(value: unknown, workspaceIds?: ReadonlySet<string>): void {
+  const id = assertString(value, 'item.workspaceId');
+  if (!workspaceIds?.has(id)) throw new TypeError('Item workspaceId is absent from the workspace table.');
 }
 
 function validateDiagnostic(value: unknown): void {

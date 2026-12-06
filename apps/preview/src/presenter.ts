@@ -275,7 +275,10 @@ export function mountPreview(
     }
 
     try {
-      const rendered = await render(`kontur-preview-${++mermaidId}`, buildMermaidDefinition(result.view));
+      const provenance = result.schemaVersion === 3
+        ? { mainWorkspaceId: result.mainWorkspaceId, workspaces: result.workspaces }
+        : undefined;
+      const rendered = await render(`kontur-preview-${++mermaidId}`, buildMermaidDefinition(result.view, provenance));
       if (disposed || ticket !== renderVersion || revision !== latestRevision) return;
       const parsed = new DOMParser().parseFromString(rendered.svg, 'text/html');
       const svg = parsed.querySelector('svg');
@@ -295,7 +298,7 @@ export function mountPreview(
       imported.setAttribute('preserveAspectRatio', 'xMidYMid meet');
       imported.dataset.elementCount = String(result.view.elements.length);
       imported.dataset.relationshipCount = String(result.view.relationships.length);
-      associateDiagramElements(imported, result.view);
+      associateDiagramElements(imported, result.view, provenance);
       imported.setAttribute('viewBox', `${nextView.x} ${nextView.y} ${nextView.width} ${nextView.height}`);
       diagram.replaceChildren(imported);
 
@@ -424,7 +427,18 @@ export function mountPreview(
   };
 }
 
-function associateDiagramElements(svg: SVGSVGElement, view: Extract<PreviewResult, { status: 'ok' }>['view']): void {
+function associateDiagramElements(
+  svg: SVGSVGElement,
+  view: Extract<PreviewResult, { status: 'ok' }>['view'],
+  provenance?: { mainWorkspaceId: string; workspaces: { id: string; name: string }[] },
+): void {
+  const workspaceNames = new Map(provenance?.workspaces.map(({ id, name }) => [id, name]));
+  const workspaceHint = (item: { id: string; workspaceId?: string }) => {
+    const name = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
+      ? workspaceNames.get(item.workspaceId)
+      : undefined;
+    return name ? ` in workspace ${name}` : '';
+  };
   const nodes = [...svg.querySelectorAll<SVGGElement>('g.node[id]')];
   for (const [index, element] of view.elements.entries()) {
     const token = `flowchart-n${index}-`;
@@ -433,7 +447,7 @@ function associateDiagramElements(svg: SVGSVGElement, view: Extract<PreviewResul
     group.dataset.elementId = element.id;
     group.setAttribute('role', 'button');
     group.setAttribute('tabindex', '0');
-    group.setAttribute('aria-label', `${element.kind}: ${element.name}`);
+    group.setAttribute('aria-label', `${element.kind}: ${element.name}${workspaceHint(element)}`);
     group.setAttribute('aria-pressed', 'false');
   }
   for (const [index, boundary] of view.boundaries.entries()) {
@@ -442,7 +456,7 @@ function associateDiagramElements(svg: SVGSVGElement, view: Extract<PreviewResul
     group.dataset.elementId = boundary.id;
     group.setAttribute('role', 'button');
     group.setAttribute('tabindex', '0');
-    group.setAttribute('aria-label', `Software system: ${boundary.name}`);
+    group.setAttribute('aria-label', `Software system: ${boundary.name}${workspaceHint(boundary)}`);
     group.setAttribute('aria-pressed', 'false');
   }
 }

@@ -33,14 +33,22 @@ The core SHALL additionally expose `compile_single_view(&SourceFile) -> Result<R
 - **THEN** the existing stage-specific diagnostics and source locations are returned without bypassing checks to create a preview
 
 ### Requirement: Checked transport boundary
-TypeScript SHALL validate the CLI result's version, discriminated success/error shape, IDs, record types, metadata, available source locations, parents and relationship endpoints before passing a view to the renderer. A contract fixture SHALL exercise actual Rust output against the TypeScript consumer. The adapter SHALL NOT resolve DSL symbols, recompute view membership or repair invalid transport records.
+TypeScript SHALL validate legacy schema-1 and composed schema-3 results before rendering, including discriminated success/error shape, IDs, record types, metadata, source locations, parents and relationship endpoints. Composed successes SHALL additionally validate `mainWorkspaceId`, the workspace table and every selected item's declared `workspaceId`. Unknown workspace ownership SHALL be rejected. Contract fixtures SHALL exercise actual Rust output against TypeScript. The adapter SHALL NOT resolve DSL symbols, recompute membership or repair invalid records. Persisted webview results SHALL pass equivalent checks before restoration; dependency metadata SHALL not itself authorize a navigable source.
 
 #### Scenario: Malformed or incompatible response
-- **WHEN** the host receives truncated JSON, an unsupported schema version or a relationship referencing an absent selected element
-- **THEN** it reports a transport diagnostic and does not render a newly accepted diagram
+- **WHEN** a result is truncated, has an unsupported version or references an absent selected endpoint
+- **THEN** a transport diagnostic is reported and no newly accepted diagram renders
+
+#### Scenario: Invalid workspace ownership
+- **WHEN** a composed selected item references a workspace absent from the returned table
+- **THEN** the consumer rejects it rather than inferring membership from its ID
+
+#### Scenario: Legacy browser and composed VSIX callers
+- **WHEN** existing single-text browser/WASM and composed VSIX results reach the shared consumer
+- **THEN** both validated variants render with their supplied identities and source locations preserved
 
 ### Requirement: Mermaid is a presentation adapter
-The TypeScript adapter SHALL consume only `ResolvedViewDto`, produce a Mermaid flowchart and preserve all supplied nodes, system boundaries, relationship directions and labels, including parallel relationships. It SHALL render a container tagged `Database` with appropriate presentation without changing its domain kind, escape untrusted labels, use strict Mermaid security, and support existing fit/pan/zoom interactions. The presentation component SHALL accept checked results/updates independently of their host transport, and SHALL NOT fetch DSL, select a view, infer membership, import spike fixture types or make Mermaid-specific IDs the core identities. The same presentation implementation SHALL be used by the extension webview and browser tests.
+The TypeScript adapter SHALL consume checked resolved view data, produce Mermaid flowcharts and preserve supplied nodes, required system boundaries, relationship directions/labels and parallel edges. It SHALL retain database-tag presentation, label escaping, strict Mermaid security and fit/pan/zoom. Presentation SHALL accept checked updates independently of host transport and SHALL NOT fetch DSL, select views, infer membership, use spike fixture types or replace core identities with Mermaid IDs. The extension and browser tests SHALL share this implementation. Composed items outside `mainWorkspaceId` SHALL receive a subtle badge/hint with accessible text naming the declaring workspace, without additional workspace boxes or an implication that external workspace means externally operated system. Legacy presentation SHALL remain unchanged.
 
 #### Scenario: Compare Orders and Payment with the spike
 - **WHEN** the DSL example's complete explicit view is rendered
@@ -51,8 +59,12 @@ The TypeScript adapter SHALL consume only `ResolvedViewDto`, produce a Mermaid f
 - **THEN** those values remain label text and cannot inject new nodes, links, script execution or external requests
 
 #### Scenario: Different hosts use the same presenter
-- **WHEN** the webview and browser test harness supply the same checked resolved view
+- **WHEN** the webview and browser harness supply the same checked view
 - **THEN** both render through the shared adapter without a product HTTP endpoint or duplicated model rules
+
+#### Scenario: External workspace indication
+- **WHEN** Company's view selects Bookshop's Orders container
+- **THEN** Orders has a subtle accessible Bookshop provenance hint and only existing C4 system boundaries are drawn
 
 ### Requirement: Viewport continuity across live updates
 The presenter SHALL retain fit/pan/zoom controls and preserve the current viewport across successful live updates. Equal fitted geometry SHALL preserve the same viewport; changed geometry SHALL preserve relative center and zoom rather than automatically fit. Initial rendering and an explicit Fit action SHALL fit the diagram. This requirement SHALL NOT imply stable Mermaid node positions or preserved diagram state across different document sessions.
@@ -79,6 +91,10 @@ Within a preview session, a document edit SHALL immediately mark displayed outpu
 #### Scenario: Rendering fails after a successful diagram
 - **WHEN** the current resolved view cannot be rendered by Mermaid or its returned SVG is unusable
 - **THEN** the old SVG remains visible with a rendering error and stale indication, and a later valid render can recover
+
+#### Scenario: Composed stale state and restoration
+- **WHEN** a zoomed composed preview becomes invalid and its webview is recreated
+- **THEN** workspace hints, last-valid diagram, stale status and viewport are retained, but stale source mappings remain disabled
 
 ### Requirement: Reproducible project foundation and test-first delivery
 The implementation SHALL retain the two-crate Cargo workspace, locked Rust/npm dependencies, documented and pinned toolchains, real DSL example and supported-subset/API documentation, and add the static preview build and VS Code extension package. CI SHALL cover formatting, linting, core/host/transport tests, browser presentation behavior, package contents and supported-platform installed-extension acceptance, with unavailable desktop checks disclosed. Each new behavior or fix SHALL follow an executed failing test, minimum passing implementation and refactoring; unavailable checks SHALL be disclosed. Spikes SHALL remain comparison material, and generated binaries, dependency trees and caches SHALL NOT be committed. Applicable third-party notices SHALL accompany distributed native and preview assets.

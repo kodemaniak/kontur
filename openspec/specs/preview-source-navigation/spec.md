@@ -7,13 +7,11 @@ Specify safe, revision-correct navigation and highlighting between visible items
 ## Requirements
 
 ### Requirement: Deliberate navigation from diagram to source
-The VS Code preview SHALL map each currently rendered person, container and software-system boundary to its source declaration using the resolved view's stable ID and source range. A single click SHALL select/highlight the item without moving the editor. Double-clicking the item or activating it with Enter SHALL reveal and select its declaration in the preview's bound `.dsl` document. Relationship edges are not navigation targets in this capability.
-
-The webview SHALL request navigation by stable ID and rendered revision only. The extension host SHALL resolve the ID against the current valid preview result and bound document; it SHALL NOT accept a source path or range from the webview. Malformed messages, unknown IDs, or requests for a non-current revision SHALL be ignored without opening or changing a document.
+The VS Code preview SHALL map each current person, container and software-system boundary to its original declaration using stable ID, source range and the compilation's loaded-source URI mapping. Single click SHALL select/highlight without editor movement. Double-click or Enter SHALL open/select the declaration in its actual source document without retargeting the entry workspace. Relationship edges SHALL remain non-navigable. Webview requests SHALL contain only stable ID and rendered revision; the host SHALL NOT accept a source path or range from the webview. Malformed, unknown-ID or non-current requests SHALL be ignored. Asynchronous document opening SHALL recheck session, revision and source freshness before selecting a range.
 
 #### Scenario: Double-click reveals a visible element declaration
-- **WHEN** a user double-clicks a current person, container or system boundary in the preview
-- **THEN** VS Code reveals the bound DSL document and selects that item's source declaration without saving or changing its text
+- **WHEN** a current visible person, container or system boundary is double-clicked
+- **THEN** its actual loaded source document opens with the declaration selected, without saving, modifying or retargeting the preview
 
 #### Scenario: Keyboard activation reveals source
 - **WHEN** a user focuses a visible diagram item and presses Enter
@@ -31,8 +29,12 @@ The webview SHALL request navigation by stable ID and rendered revision only. Th
 - **WHEN** the extension host receives a malformed, unknown-ID, stale-revision, or path-bearing navigation message
 - **THEN** it ignores the request and opens no document selected by that message
 
+#### Scenario: Result becomes obsolete during document opening
+- **WHEN** navigation starts opening an external document but its source changes or the session is replaced before opening completes
+- **THEN** the obsolete callback does not select an outdated range or act on the replacement session
+
 ### Requirement: Editor cursor highlights the corresponding visible item
-When the bound DSL document has a current valid preview result, the extension SHALL map the editor's active cursor position to a visible element or boundary whose source range contains that position and SHALL send the matching stable ID to the webview. The webview SHALL highlight that item without changing editor state. If multiple visible ranges contain the cursor, the narrowest range SHALL take precedence. If no visible range contains it, the webview SHALL clear the source-driven highlight. Elements omitted from the selected view SHALL NOT be highlighted.
+With a current valid result, cursor positions in any loaded participating source editor SHALL map to visible element/boundary ranges from that same source and send the matching stable ID without rerendering or changing editor state. The narrowest containing range SHALL win. Positions outside visible declarations, including unrelated documents, SHALL clear source-driven highlighting. Omitted elements SHALL NOT be highlighted.
 
 #### Scenario: Cursor inside a visible declaration
 - **WHEN** the editor cursor moves inside a visible person's, container's or system boundary's source declaration
@@ -43,7 +45,7 @@ When the bound DSL document has a current valid preview result, the extension SH
 - **THEN** the container is highlighted rather than its enclosing system boundary
 
 #### Scenario: Cursor outside a visible declaration clears the highlight
-- **WHEN** the editor cursor moves outside every visible declaration range
+- **WHEN** the cursor moves outside visible ranges or into an unrelated document
 - **THEN** the source-driven diagram highlight is cleared
 
 #### Scenario: Omitted element has no diagram target
@@ -51,15 +53,19 @@ When the bound DSL document has a current valid preview result, the extension SH
 - **THEN** no diagram item is highlighted
 
 ### Requirement: Source locations are converted and validated at the editor boundary
-The extension SHALL interpret source locations as 1-based lines and Unicode-scalar columns and convert them to VS Code's zero-based lines and UTF-16 columns using the bound document's current text. It SHALL act only on locations associated with the bound document and valid ranges in that document; it SHALL NOT clamp an invalid location to a different source position.
+The extension SHALL convert one-based Unicode-scalar locations to zero-based UTF-16 positions using the corresponding compilation source snapshot and check freshness against the actual document before applying navigation. Only sources in the current valid result's permitted loaded-source mapping SHALL be eligible. Canonical filesystem filenames SHALL be converted through validated file URI mappings, not assumed equal to entry URI strings. Invalid ranges, unknown sources and source changes SHALL be rejected rather than clamped or redirected.
 
 #### Scenario: Unicode before a declaration
 - **WHEN** a visible declaration follows supplementary Unicode characters on its source line
 - **THEN** navigation selects the declaration's exact range in VS Code despite the difference between Unicode-scalar and UTF-16 columns
 
-#### Scenario: Location is not valid for the bound document
-- **WHEN** a current result contains a location for another document or a range that cannot be represented in the bound document
+#### Scenario: Location is not valid for a loaded document
+- **WHEN** a location names an unmapped source or cannot be represented in its source snapshot
 - **THEN** the extension does not navigate to an unrelated path or select a clamped range
+
+#### Scenario: Known external source is not rejected as foreign
+- **WHEN** a current visible container belongs to a permitted loaded dependency rather than the entry file
+- **THEN** its source mapping is accepted and resolved to the dependency document
 
 ### Requirement: Stale preview mappings are not interactive
 When a newer source revision is pending or its result is invalid, the preview SHALL keep showing the last valid diagram as stale but SHALL NOT navigate or map editor cursor positions using that diagram's outdated source ranges. On a successful current result, the extension SHALL replace the source map and SHALL reevaluate the editor's current cursor so navigation and highlighting resume without requiring another cursor movement. Messages from an obsolete revision SHALL NOT change the current highlight or source selection.

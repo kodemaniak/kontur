@@ -7,44 +7,60 @@ Specify the bounded, versioned CLI stdio service for compiling complete in-memor
 ## Requirements
 
 ### Requirement: In-memory document service boundary
-The existing `kontur` executable SHALL provide `kontur preview-service`, accepting document URI, revision and complete DSL text through stdin and returning a resolved-view or diagnostic result through stdout. The service SHALL construct a `SourceFile` from the supplied identity/text and call the shared single-view core facade. It SHALL NOT reread the document from disk, save it, resolve imports, render Mermaid or duplicate parsing, resolution, validation or projection rules. Service DTOs, serialization and process I/O SHALL belong to the CLI host; the core SHALL NOT depend on them. The existing explicit-key `view` command SHALL retain its JSON and exit-status behavior.
+The bundled `kontur preview-service` SHALL accept an entry URI, revision, complete open-document text snapshots and allowed roots. The native host SHALL reuse the local workspace loader, using supplied snapshots for reachable existing files and disk otherwise, then invoke shared core composition, resolution, validation and projection for the main workspace's sole container view. It SHALL return a resolved view or diagnostics with dependency/source metadata. The service SHALL NOT save source files, render Mermaid or duplicate semantic rules. Filesystem access, DTOs and process I/O SHALL belong to the native host; core APIs SHALL remain filesystem- and transport-independent. Existing explicit-key CLI and browser/WASM single-text callers SHALL remain compatible.
 
 #### Scenario: Buffer differs from saved file
-- **WHEN** a service request contains a relationship label different from the document saved at its URI
-- **THEN** the result reflects the supplied text, leaves the saved file unchanged and preserves the relationship's explicit identity
+- **WHEN** a request contains an imported container name different from its saved file
+- **THEN** the result reflects the supplied text, leaves disk unchanged and preserves source-derived identity
 
-#### Scenario: Identity is not a file-read instruction
-- **WHEN** a request identifies a nonexistent file URI but supplies a valid complete DSL snapshot
-- **THEN** compilation succeeds from that snapshot and returned source locations identify the supplied URI
+#### Scenario: Entry must exist
+- **WHEN** a request supplies valid text for an entry URI whose file does not exist
+- **THEN** the service returns a recoverable load diagnostic rather than inventing a canonical identity
+
+#### Scenario: Only the main view is selected
+- **WHEN** the main workspace imports another workspace with its own view
+- **THEN** the service projects only the main workspace's sole container view and does not select or combine view declarations from dependencies
 
 ### Requirement: Versioned correlated JSON-line contract
-Each request SHALL be one newline-terminated UTF-8 JSON object with exactly `schemaVersion: 1`, a positive JavaScript-safe integer `revision`, a nonempty string `documentUri` and a string `text`. Each response SHALL contain exactly `schemaVersion: 1`, the same `revision` and `documentUri`, and `result` conforming to the existing version-1 `PreviewResult`. The service SHALL process requests sequentially, flush one response for each valid request and reserve stdout for protocol data. The TypeScript consumer SHALL validate envelopes, expected correlation and the existing result schema before accepting a view. Source locations SHALL keep the existing one-based Unicode-scalar convention.
+Each request SHALL be a newline-terminated UTF-8 JSON object with exactly `schemaVersion: 2`, positive JavaScript-safe integer `revision`, local file `entryUri`, `documents` containing unique `{documentUri, text}` snapshots and `allowedRoots` containing local directory file URIs. Query/fragment and nonlocal URI forms SHALL be rejected. Each response SHALL contain exactly `schemaVersion: 2`, matching `revision` and `entryUri`, `result` and `dependencies`. Result SHALL be a checked legacy schema-1 or composed schema-3 success/error; dependency entries SHALL contain `documentUri`, `state` (`loaded`, `missing`, `unreadable`) and nullable `sourceId`, with loaded sources mapped to canonical file URIs. The service SHALL process requests sequentially, flush responses and reserve stdout for protocol data. TypeScript SHALL validate exact shapes, correlation, result invariants and dependency/source mappings. Locations SHALL retain one-based Unicode-scalar coordinates. Unsupported envelope versions SHALL fail clearly; version-1 service compatibility SHALL NOT be required.
 
 #### Scenario: Chunked transport and multiline source
 - **WHEN** two valid requests containing multiline Unicode DSL arrive in split or combined pipe chunks
 - **THEN** the service emits two complete correlated JSON-line responses without mistaking source newlines or UTF-8 byte fragments for frame boundaries
 
 #### Scenario: Rust result reaches the TypeScript consumer
-- **WHEN** the example is compiled through the actual service and decoded by the TypeScript consumer
-- **THEN** the consumer accepts the envelope and resolved view with unchanged element/boundary/relationship identities, membership and source locations
+- **WHEN** the actual service compiles the Company/Bookshop example
+- **THEN** TypeScript accepts workspace ownership, stable IDs, relationships and original source locations with canonical URI mappings
+
+#### Scenario: Version mismatch is explicit
+- **WHEN** an old extension sends a version-1 request to the migrated service
+- **THEN** the service reports unsupported protocol version rather than treating it as a valid composition request
 
 ### Requirement: Compilation failures are recoverable results
-Syntax, unsupported-feature, reference, semantic and single-view selection failures SHALL return the existing error result with useful diagnostics and no partial view. A failed snapshot SHALL NOT end the process or supply a previous successful view as if it compiled the new text. Subsequent valid requests SHALL be processed normally.
+Syntax, unsupported-feature, reference, semantic, main-view selection, path-permission and file-load failures SHALL return error results with diagnostics and discovered dependency/source metadata, without a partial view. A failed request SHALL NOT terminate the service or return a prior success as current. Metadata SHALL include permitted missing targets and loaded invalid sources so the extension can recover on creation/correction. Subsequent valid requests SHALL be processed normally.
 
 #### Scenario: Valid, invalid and corrected snapshots
-- **WHEN** one running service receives a valid example, an unsupported directive edit, and a corrected example
-- **THEN** it returns success, a source-located unsupported-feature error without a view, and success in that order without restarting
+- **WHEN** one running service receives valid sources, an invalid imported buffer and its correction
+- **THEN** it returns success, a source-located error without a view, and success without restarting
+
+#### Scenario: Missing dependency is later supplied on disk
+- **WHEN** a first request reaches a permitted missing target and a later request follows its creation
+- **THEN** the first response contains the missing target and no view, and the second can compile successfully
 
 ### Requirement: Bounded protocol failure and stream lifecycle
-Encoded request and response frames SHALL be limited to 5 MiB each. Reads SHALL enforce that limit before unbounded accumulation. Malformed JSON, invalid/unknown envelope fields or versions, invalid field values, oversized frames, an oversized result or EOF within an incomplete frame SHALL cause a concise stderr diagnostic and nonzero process exit without a fabricated success response. Clean EOF between frames SHALL terminate successfully. Operational output SHALL NOT include full document text. The extension SHALL treat malformed, oversized, unexpected or uncorrelated output as a transport failure, not repair it or pass it to the renderer.
+Encoded version-2 request and response frames SHALL be limited to 128 MiB, enforced during accumulation and serialization. Supplied documents SHALL be bounded to 128 snapshots, 5 MiB UTF-8 text each and 20 MiB aggregate text; URIs SHALL be limited to 16 KiB, roots to 128 and dependency records to 256. Existing reachable-source loading limits SHALL remain independently enforced. Malformed JSON, unknown fields/versions, invalid values, exceeded protocol bounds or truncated frames SHALL cause concise stderr diagnostics and nonzero exit without fabricated success. No snapshot SHALL be silently discarded to fit a limit. Clean EOF between frames SHALL terminate successfully; operational output SHALL NOT contain document text. The extension SHALL reject malformed, oversized, unexpected or uncorrelated output rather than repairing it.
+
+#### Scenario: Valid encoded text exceeds the old frame budget
+- **WHEN** a request within the documented text/count limits encodes beyond 5 MiB because of multiple snapshots or JSON escaping
+- **THEN** the version-2 transport accepts it within its encoded frame limit
 
 #### Scenario: Invalid protocol cannot become a diagram
-- **WHEN** the service receives invalid JSON, an unsupported envelope version or a frame exceeding the documented size limit
-- **THEN** it exits nonzero with an operational reason and emits no successful view for that frame
+- **WHEN** invalid JSON, an unsupported version or an oversized frame is received
+- **THEN** the service exits nonzero with an operational reason and emits no successful view for that frame
 
 #### Scenario: Clean shutdown and truncated input differ
-- **WHEN** stdin closes after a complete request/response exchange
-- **THEN** the service exits successfully; closing stdin within a nonempty unterminated frame instead exits with a protocol failure
+- **WHEN** stdin closes between complete exchanges or within a nonempty unterminated frame
+- **THEN** the former terminates successfully and the latter fails the protocol
 
 #### Scenario: Invalid service output is rejected
 - **WHEN** the extension receives a response whose revision/URI does not match its in-flight request, or whose result has an invalid shape or absent relationship endpoint

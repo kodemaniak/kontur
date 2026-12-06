@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 pub struct PreviewRequest {
     pub schema_version: u32,
     pub revision: u64,
+    pub entry_uri: String,
+    pub documents: Vec<DocumentSnapshot>,
+    pub allowed_roots: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentSnapshot {
     pub document_uri: String,
     pub text: String,
 }
@@ -19,8 +27,24 @@ pub struct PreviewRequest {
 pub struct PreviewResponse {
     pub schema_version: u32,
     pub revision: u64,
+    pub entry_uri: String,
+    pub result: ServiceResult,
+    pub dependencies: Vec<ServiceDependency>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ServiceResult {
+    Legacy(PreviewResult),
+    Composed(ComposedResult),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceDependency {
     pub document_uri: String,
-    pub result: PreviewResult,
+    pub state: &'static str,
+    pub source_id: Option<String>,
 }
 
 #[derive(Serialize)]

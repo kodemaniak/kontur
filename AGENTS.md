@@ -12,8 +12,8 @@
 - Focus on one local workspace (potentially multiple files), usable by an individual or team in VS Code. Do not start with the hosted repository service.
 - Implement a documented DSL subset first: people, software systems, containers, relationships, basic metadata and views. Unsupported syntax must produce explicit diagnostics, not silently disappear.
 - Provide our own LSP with diagnostics, completion, hover and go-to-definition, plus a local validation CLI using the same checks for CI.
-- The current VS Code preview slice supports one local `.dsl` file with one Rust-selected container view on Linux x64. It must reflect unsaved edits, support pan/zoom, and retain the last valid preview marked stale after invalid input; preserve the viewport across edits and webview recreation.
-- Current preview acceptance: model systems with containers and labeled relationships, preview locally, edit unsaved text, and verify diagnostics and recovery. LSP, view picking, source navigation and multi-file input remain deferred.
+- The current VS Code preview slice supports one local `.dsl` or `.kontur` entry with its Rust-selected container view and reachable `!external` dependencies on Linux x64. It must reflect unsaved edits, support pan/zoom, retain the last valid preview marked stale after invalid input, and preserve the viewport across edits and webview recreation.
+- Current preview acceptance: model systems with containers and labeled relationships across local workspaces, preview locally, edit unsaved entry/dependency text, navigate to external declarations, and verify diagnostics and recovery after dependency edits or missing-file creation. LSP and view picking remain deferred.
 
 ## Architectural boundaries
 
@@ -37,5 +37,5 @@
 
 ## Repository status and design source
 
-- Visualization experiments and their npm build/test commands remain under `spikes/visualization/`. The repository has a pinned Rust workspace, DSL/model/validation/CLI, a separate Mermaid preview and a Linux x64 VS Code live-preview VSIX with a bundled stdio service. The VSIX runtime needs no Cargo, separately installed Node.js, server or network. This is a foundation rather than the full local-modeling milestone: LSP, view picker, source navigation and multi-file input remain deferred. Keep the spikes unchanged and do not treat Mermaid as the final renderer decision. The documented binary baseline is Ubuntu 26.04.1 x86-64/glibc 2.43.
+- Visualization experiments and their npm build/test commands remain under `spikes/visualization/`. The repository has a pinned Rust workspace, DSL/model/validation/CLI, a separate Mermaid preview and a Linux x64 VS Code live-preview VSIX with a bundled stdio service. The VSIX runtime needs no Cargo, separately installed Node.js, server or network. This remains a foundation rather than the full local-modeling milestone: LSP and view picker remain deferred. Keep the spikes unchanged and do not treat Mermaid as the final renderer decision. The documented binary baseline is Ubuntu 26.04.1 x86-64/glibc 2.43.
 - Design basis: [shared planning conversation](https://chatgpt.com/share/6ae60834-e38c-83ed-82d3-2cc1202667d7). Later decisions supersede its early proposals to reuse Structurizr or build the central service first.

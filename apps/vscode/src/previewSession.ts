@@ -4,7 +4,10 @@ import type { PreviewRequest } from './serviceProcess';
 
 export type PreviewSessionMessage =
   | { type: 'pending'; revision: number }
-  | { type: 'result'; revision: number; result: PreviewResult }
+  | {
+    type: 'result'; revision: number; result: PreviewResult;
+    dependencies: PreviewServiceResponse['dependencies']; documents: PreviewRequest['documents'];
+  }
   | { type: 'host-error'; revision: number; message: string };
 
 export type PreviewServiceClient = {
@@ -14,7 +17,8 @@ export type PreviewServiceClient = {
 
 export type PreviewSessionOptions = {
   documentUri: string;
-  readText(): string;
+  readDocuments(): PreviewRequest['documents'];
+  allowedRoots(): string[];
   createService(): PreviewServiceClient;
   post(message: PreviewSessionMessage): void;
   clock?: { setTimeout(callback: () => void, delay: number): unknown; clearTimeout(handle: unknown): void };
@@ -24,7 +28,9 @@ export class PreviewSession {
   private readonly clock: NonNullable<PreviewSessionOptions['clock']>;
   private service: PreviewServiceClient;
   private revision = 0;
-  private pending?: { revision: number; text: string };
+  private pending?: { revision: number; documents: PreviewRequest['documents']; allowedRoots: string[] };
+  private dependencies?: Set<string>;
+  private discoveryUnsettled = true;
   private timer?: unknown;
   private debounceElapsed = false;
   private inFlight = false;
@@ -43,12 +49,20 @@ export class PreviewSession {
   start(): void {
     if (this.started || this.disposed) return;
     this.started = true;
-    this.queueSnapshot(this.options.readText(), false);
+    this.queueSnapshot(false);
   }
 
-  documentChanged(documentUri: string, text: string): void {
-    if (this.disposed || documentUri !== this.options.documentUri) return;
-    this.queueSnapshot(text, true);
+  documentChanged(documentUri: string): void {
+    if (this.disposed || (!this.discoveryUnsettled && this.dependencies && !this.dependencies.has(documentUri))) return;
+    this.queueSnapshot(true);
+  }
+
+  documentAvailabilityChanged(documentUri: string): void {
+    this.documentChanged(documentUri);
+  }
+
+  refresh(): void {
+    if (!this.disposed) this.queueSnapshot(false);
   }
 
   retry(): void {
@@ -64,7 +78,7 @@ export class PreviewSession {
     this.failed = false;
     this.clearTimer();
     this.pending = undefined;
-    this.queueSnapshot(this.options.readText(), false);
+    this.queueSnapshot(false);
   }
 
   async dispose(): Promise<void> {
@@ -75,9 +89,14 @@ export class PreviewSession {
     await this.service.dispose();
   }
 
-  private queueSnapshot(text: string, debounce: boolean): void {
+  private queueSnapshot(debounce: boolean): void {
     const revision = ++this.revision;
-    this.pending = { revision, text };
+    this.discoveryUnsettled = true;
+    this.pending = {
+      revision,
+      documents: this.options.readDocuments().map(({ documentUri, text }) => ({ documentUri, text })),
+      allowedRoots: [...this.options.allowedRoots()],
+    };
     this.debounceElapsed = !debounce;
     this.post({ type: 'pending', revision });
     this.clearTimer();
@@ -100,13 +119,19 @@ export class PreviewSession {
     this.inFlight = true;
     try {
       const response = await this.service.request({
-        schemaVersion: 1,
+        schemaVersion: 2,
         revision: snapshot.revision,
-        documentUri: this.options.documentUri,
-        text: snapshot.text,
+        entryUri: this.options.documentUri,
+        documents: snapshot.documents,
+        allowedRoots: snapshot.allowedRoots,
       });
       if (!this.disposed && snapshot.revision === this.revision) {
-        this.post({ type: 'result', revision: snapshot.revision, result: response.result });
+        this.dependencies = new Set(response.dependencies.map(({ documentUri }) => documentUri));
+        this.discoveryUnsettled = false;
+        this.post({
+          type: 'result', revision: snapshot.revision, result: response.result,
+          dependencies: response.dependencies, documents: snapshot.documents,
+        });
       }
     } catch (error) {
       if (!this.disposed) {

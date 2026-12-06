@@ -54,7 +54,18 @@ pub struct ParsedView {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedExternal {
+    pub path: IdentifierRef,
+    pub alias: IdentifierRef,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedWorkspace {
+    pub name: String,
+    pub name_source: SourceSpan,
+    pub namespace: Option<IdentifierRef>,
+    pub externals: Vec<ParsedExternal>,
     pub elements: Vec<ParsedElement>,
     pub relationships: Vec<ParsedRelationship>,
     pub views: Vec<ParsedView>,
@@ -70,20 +81,90 @@ pub fn parse(source: &SourceFile) -> Result<ParsedWorkspace, Vec<Diagnostic>> {
         vec![parse_error(source, position)]
     })?;
 
+    let workspace_pair = pairs.into_iter().next().expect("workspace pair");
+    let mut children = workspace_pair.into_inner();
+    let name_pair = children.next().expect("workspace name");
     let mut workspace = ParsedWorkspace {
+        name: decode_string(name_pair.as_str()),
+        name_source: source_span(
+            source,
+            name_pair.as_span().start(),
+            name_pair.as_span().end(),
+        ),
+        namespace: None,
+        externals: Vec::new(),
         elements: Vec::new(),
         relationships: Vec::new(),
         views: Vec::new(),
         implied_relationships_disabled: false,
     };
-    for pair in pairs
-        .into_iter()
-        .next()
-        .expect("workspace pair")
-        .into_inner()
-    {
+    for pair in children {
         match pair.as_rule() {
-            Rule::implied_directive => workspace.implied_relationships_disabled = true,
+            Rule::namespace_decl => {
+                let namespace_pair = pair.into_inner().next().expect("namespace string");
+                let namespace = IdentifierRef {
+                    value: decode_string(namespace_pair.as_str()),
+                    span: source_span(
+                        source,
+                        namespace_pair.as_span().start(),
+                        namespace_pair.as_span().end(),
+                    ),
+                };
+                if workspace.namespace.is_some() {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::Syntax,
+                        "A workspace can declare its namespace only once.",
+                        Some(namespace.span),
+                    )]);
+                }
+                if !valid_namespace(&namespace.value) {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::Syntax,
+                        "A namespace must contain dot-separated identifier segments.",
+                        Some(namespace.span),
+                    )]);
+                }
+                workspace.namespace = Some(namespace);
+            }
+            Rule::implied_directive => {
+                if workspace.implied_relationships_disabled {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::Syntax,
+                        "`!impliedRelationships false` can be declared only once.",
+                        Some(source_span(
+                            source,
+                            pair.as_span().start(),
+                            pair.as_span().end(),
+                        )),
+                    )]);
+                }
+                workspace.implied_relationships_disabled = true;
+            }
+            Rule::external_decl => {
+                let mut external = pair.clone().into_inner();
+                let path_pair = external.next().expect("external path");
+                let alias_pair = external.next().expect("external alias");
+                let path = IdentifierRef {
+                    value: decode_string(path_pair.as_str()),
+                    span: source_span(
+                        source,
+                        path_pair.as_span().start(),
+                        path_pair.as_span().end(),
+                    ),
+                };
+                if path.value.is_empty() {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::Syntax,
+                        "An external workspace path must not be empty.",
+                        Some(path.span),
+                    )]);
+                }
+                workspace.externals.push(ParsedExternal {
+                    path,
+                    alias: identifier(source, alias_pair),
+                    span: source_span(source, pair.as_span().start(), pair.as_span().end()),
+                });
+            }
             Rule::model_block => {
                 for item in pair.into_inner() {
                     parse_model_item(source, item, None, &mut workspace);
@@ -137,10 +218,19 @@ fn parse_model_item(
             });
         }
         Rule::software_system_decl => {
-            let mut inner = pair.clone().into_inner();
+            let mut inner = pair.clone().into_inner().peekable();
             let id = identifier(source, inner.next().expect("software system identifier"));
             let name = decode_string(inner.next().expect("software system name").as_str());
-            let description = inner.next().map(|value| decode_string(value.as_str()));
+            let description = if inner
+                .peek()
+                .is_some_and(|child| child.as_rule() == Rule::quoted_string)
+            {
+                Some(decode_string(
+                    inner.next().expect("system description").as_str(),
+                ))
+            } else {
+                None
+            };
             let system = ParsedElement {
                 id: id.clone(),
                 kind: ParsedElementKind::SoftwareSystem,
@@ -191,8 +281,8 @@ fn parse_model_item(
         Rule::relationship_decl => {
             let mut inner = pair.clone().into_inner();
             let id = identifier(source, inner.next().expect("relationship identifier"));
-            let source_id = identifier(source, inner.next().expect("relationship source"));
-            let target_id = identifier(source, inner.next().expect("relationship target"));
+            let source_id = reference(source, inner.next().expect("relationship source"));
+            let target_id = reference(source, inner.next().expect("relationship target"));
             let description =
                 decode_string(inner.next().expect("relationship description").as_str());
             let technology = inner.next().map(|value| decode_string(value.as_str()));
@@ -211,7 +301,7 @@ fn parse_model_item(
 
 fn parse_view(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedView {
     let mut inner = pair.clone().into_inner();
-    let scope = identifier(source, inner.next().expect("view scope"));
+    let scope = reference(source, inner.next().expect("view scope"));
     let key = string_ref(source, inner.next().expect("view key"));
     let mut includes = Vec::new();
     let mut layout_direction = None;
@@ -220,7 +310,7 @@ fn parse_view(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedView {
             for child in item.into_inner() {
                 match child.as_rule() {
                     Rule::include_stmt => {
-                        includes.extend(child.into_inner().map(|id| identifier(source, id)))
+                        includes.extend(child.into_inner().map(|id| reference(source, id)))
                     }
                     Rule::auto_layout => layout_direction = Some("lr".into()),
                     _ => {}
@@ -242,6 +332,24 @@ fn identifier(source: &SourceFile, pair: Pair<'_, Rule>) -> IdentifierRef {
         value: pair.as_str().to_owned(),
         span: source_span(source, pair.as_span().start(), pair.as_span().end()),
     }
+}
+
+fn reference(source: &SourceFile, pair: Pair<'_, Rule>) -> IdentifierRef {
+    IdentifierRef {
+        value: pair.as_str().to_owned(),
+        span: source_span(source, pair.as_span().start(), pair.as_span().end()),
+    }
+}
+
+fn valid_namespace(namespace: &str) -> bool {
+    !namespace.is_empty()
+        && namespace.split('.').all(|segment| {
+            let mut chars = segment.chars();
+            chars
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+                && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        })
 }
 
 fn string_ref(source: &SourceFile, pair: Pair<'_, Rule>) -> IdentifierRef {
@@ -404,6 +512,102 @@ mod tests {
                 .iter()
                 .all(|element| source.slice(&element.span).is_ok())
         );
+    }
+
+    #[test]
+    fn parses_workspace_namespace_and_external_aliases_before_model() {
+        let source = SourceFile::new(
+            "company",
+            "company.kontur",
+            r#"workspace "Company" {
+    namespace "acme.company"
+    !external "../bookshop.kontur" as bs
+    !external "../platform.kontur" as pf
+    !impliedRelationships false
+    model {
+        customer = person "Customer"
+        order = customer -> bs.orders "Places order"
+    }
+
+    views {
+        container bs.shop "main" {
+            include customer bs.orders pf.database
+        }
+    }
+}"#,
+        );
+
+        let parsed = parse(&source).expect("workspace metadata and qualified references parse");
+        assert_eq!(parsed.name, "Company");
+        assert_eq!(parsed.namespace.as_ref().unwrap().value, "acme.company");
+        assert_eq!(parsed.externals.len(), 2);
+        assert_eq!(parsed.externals[0].alias.value, "bs");
+        assert_eq!(parsed.externals[0].path.value, "../bookshop.kontur");
+        assert_eq!(
+            source.slice(&parsed.externals[0].path.span).unwrap(),
+            r#""../bookshop.kontur""#
+        );
+        assert_eq!(parsed.relationships[0].target.value, "bs.orders");
+        assert_eq!(parsed.views[0].scope.value, "bs.shop");
+        assert_eq!(parsed.views[0].includes[1].value, "bs.orders");
+    }
+
+    #[test]
+    fn malformed_workspace_composition_syntax_fails_at_its_location() {
+        let valid_tail = r#"!impliedRelationships false
+model { p = person "P" system = softwareSystem "S" { app = container "App" } }
+views { container system "v" { include p app } }"#;
+        let cases = [
+            (
+                "invalid namespace",
+                format!("namespace \"acme..books\"\n{valid_tail}"),
+                DiagnosticCode::Syntax,
+            ),
+            (
+                "duplicate namespace",
+                format!("namespace \"one\"\nnamespace \"two\"\n{valid_tail}"),
+                DiagnosticCode::Syntax,
+            ),
+            (
+                "missing alias",
+                format!("!external \"bookshop.kontur\"\n{valid_tail}"),
+                DiagnosticCode::UnsupportedFeature,
+            ),
+            (
+                "three reference segments",
+                format!("!external \"bookshop.kontur\" as bs\n{valid_tail}").replace(
+                    "include p app",
+                    "include p bs.shop.orders",
+                ),
+                DiagnosticCode::Syntax,
+            ),
+            (
+                "qualified declaration",
+                "!impliedRelationships false\nmodel { bs.orders = person \"P\" }\nviews { container x \"v\" {} }".to_owned(),
+                DiagnosticCode::Syntax,
+            ),
+            (
+                "misplaced import",
+                "!impliedRelationships false\nmodel {\n    !external \"bookshop.kontur\" as bs\n}\nviews { container x \"v\" {} }".to_owned(),
+                DiagnosticCode::UnsupportedFeature,
+            ),
+            (
+                "unsupported include",
+                "!include \"other.kontur\"".to_owned(),
+                DiagnosticCode::UnsupportedFeature,
+            ),
+        ];
+
+        for (name, body, expected) in cases {
+            let source = SourceFile::new(
+                name,
+                format!("{name}.kontur"),
+                format!("workspace \"Test\" {{\n{body}\n}}"),
+            );
+            let errors = parse(&source).expect_err(name);
+            assert_eq!(errors[0].code, expected, "{name}: {errors:?}");
+            assert!(errors[0].span.is_some(), "{name}: {errors:?}");
+        }
     }
 
     #[test]

@@ -15,6 +15,24 @@ function exampleResult(): Extract<PreviewResult, { status: 'ok' }> {
   return result;
 }
 
+function composedExampleResult(): Extract<PreviewResult, { status: 'ok' }> {
+  const legacy = exampleResult();
+  return {
+    schemaVersion: 3,
+    status: 'ok',
+    mainWorkspaceId: 'company',
+    workspaces: [{ id: 'company', name: 'Company' }, { id: 'bookshop', name: 'Bookshop' }],
+    view: {
+      ...legacy.view,
+      elements: legacy.view.elements.map((element, index) => ({
+        ...element, workspaceId: index === 1 ? 'bookshop' : 'company',
+      })),
+      boundaries: legacy.view.boundaries.map((boundary) => ({ ...boundary, workspaceId: 'company' })),
+      relationships: legacy.view.relationships.map((relationship) => ({ ...relationship, workspaceId: 'company' })),
+    },
+  };
+}
+
 async function post(page: Page, message: unknown): Promise<void> {
   await page.evaluate((value) => window.postMessage(value, '*'), message);
 }
@@ -163,7 +181,7 @@ test('host failure cancels a render already in progress', async ({ page }) => {
 });
 
 test('restores the same document’s last valid result and viewport before announcing readiness', async ({ page }) => {
-  const result = exampleResult();
+  const result = composedExampleResult();
   const state = {
     schemaVersion: 1,
     documentUri: 'file:///fixture.dsl',
@@ -176,6 +194,7 @@ test('restores the same document’s last valid result and viewport before annou
 
   await expect(page.locator('#diagram svg')).toBeVisible();
   await expect(page.locator('#diagram svg')).toHaveAttribute('viewBox', '15 20 300 180');
+  await expect(page.getByRole('button', { name: /in workspace Bookshop/ })).toHaveCount(1);
   expect(await page.evaluate(() => window.konturMessages)).toEqual([{ type: 'ready' }]);
 });
 

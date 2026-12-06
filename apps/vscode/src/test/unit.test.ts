@@ -10,10 +10,11 @@ import { findSourceElementId, parseNavigationRequest, sourceRange, type SourceMa
 import type { LocationDto, ResolvedViewDto } from '../../../preview/src/contract';
 
 const validRequest = (revision: number) => ({
-  schemaVersion: 1 as const,
+  schemaVersion: 2 as const,
   revision,
-  documentUri: 'file:///service test.dsl',
-  text: 'unsaved source',
+  entryUri: 'file:///service%20test.dsl',
+  documents: [{ documentUri: 'file:///service%20test.dsl', text: 'unsaved source' }],
+  allowedRoots: [],
 });
 
 const fakeCliSource = String.raw`#!/usr/bin/env node
@@ -21,7 +22,7 @@ const fs = require('node:fs');
 const mode = process.env.KONTUR_TEST_MODE || 'echo';
 if (process.env.KONTUR_TEST_PID_FILE) fs.appendFileSync(process.env.KONTUR_TEST_PID_FILE, String(process.pid) + '\n');
 if (mode === 'stderr') process.stderr.write('x'.repeat(100000));
-if (mode === 'crash') process.exit(42);
+if (mode === 'crash') { process.stderr.write('mock service failure'); process.exit(42); }
 process.stdin.setEncoding('utf8');
 let input = '';
 process.stdin.on('data', (chunk) => {
@@ -33,14 +34,15 @@ process.stdin.on('data', (chunk) => {
     input = input.slice(newline + 1);
     if (mode === 'timeout') continue;
     if (mode === 'malformed') { process.stdout.write('not-json\n'); continue; }
-    if (mode === 'oversized') { process.stdout.write('x'.repeat(5 * 1024 * 1024 + 1) + '\n'); continue; }
+    if (mode === 'oversized') { process.stdout.write('x'.repeat(128 * 1024 * 1024 + 1) + '\n'); continue; }
     process.stdout.write(JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       revision: request.revision,
-      documentUri: request.documentUri,
+      entryUri: request.entryUri,
+      dependencies: [],
       result: { schemaVersion: 1, status: 'error', diagnostics: [
-        { code: 'syntax', severity: 'error', message: request.text, location: null }
-      ] }
+        { code: 'syntax', severity: 'error', message: request.documents[0].text, location: null }
+      ] },
     }) + '\n');
   }
 });
@@ -152,6 +154,24 @@ describe('preview service child process', () => {
     }
   });
 
+  it('accepts a valid encoded request and response larger than the former 5 MiB frame limit', async () => {
+    const fake = fakeCli();
+    const service = new PreviewService(fake.executable);
+    const text = 'x\n'.repeat(1_800_000);
+    try {
+      const response = await service.request({
+        ...validRequest(1),
+        documents: [{ documentUri: validRequest(1).entryUri, text }],
+      });
+      assert.equal(response.result.status, 'error');
+      if (response.result.status !== 'error') throw new Error('expected diagnostic response');
+      assert.equal(response.result.diagnostics[0].message, text);
+    } finally {
+      await service.dispose();
+      rmSync(fake.directory, { recursive: true, force: true });
+    }
+  });
+
   it('reports spawn and unexpected child-exit failures', async () => {
     const missing = new PreviewService('/no/such/kontur');
     await assert.rejects(missing.request(validRequest(1)), /spawn|could not start/i);
@@ -160,7 +180,7 @@ describe('preview service child process', () => {
     const fake = fakeCli('crash');
     const crashed = new PreviewService(fake.executable);
     try {
-      await assert.rejects(crashed.request(validRequest(1)), /exited|closed unexpectedly|terminated/i);
+      await assert.rejects(crashed.request(validRequest(1)), /exited unexpectedly \(42\): mock service failure/i);
     } finally {
       await crashed.dispose();
       rmSync(fake.directory, { recursive: true, force: true });
@@ -215,15 +235,16 @@ describe('preview session snapshots', () => {
     const clock = new FakeClock();
     const service: PreviewServiceClient = {
       async request(request) {
-        requests.push(request.text);
+        requests.push(request.documents[0].text);
         return {
-          schemaVersion: 1,
+          schemaVersion: 2,
           revision: request.revision,
-          documentUri: request.documentUri,
+          entryUri: request.entryUri,
+          dependencies: [{ documentUri: request.entryUri, state: 'loaded' as const, sourceId: 'main.dsl' }],
           result: {
             schemaVersion: 1,
             status: 'error',
-            diagnostics: [{ code: 'syntax', severity: 'error', message: request.text, location: null }],
+              diagnostics: [{ code: 'syntax', severity: 'error', message: request.documents[0].text, location: null }],
           },
         };
       },
@@ -232,7 +253,8 @@ describe('preview session snapshots', () => {
     let text = 'initial';
     const session = new PreviewSession({
       documentUri: uri,
-      readText: () => text,
+      readDocuments: () => [{ documentUri: uri, text }],
+      allowedRoots: () => [],
       createService: () => service,
       post: (message) => messages.push(message),
       clock,
@@ -241,13 +263,13 @@ describe('preview session snapshots', () => {
     session.start();
     await settle();
     assert.deepEqual(requests, ['initial']);
-    session.documentChanged('file:///unrelated.dsl', 'unrelated');
+    session.documentChanged('file:///unrelated.dsl');
     clock.advance(500);
     await settle();
     assert.deepEqual(requests, ['initial']);
 
     text = 'unsaved buffer';
-    session.documentChanged(uri, text);
+    session.documentChanged(uri);
     assert.deepEqual(messages.at(-1), { type: 'pending', revision: 2 });
     clock.advance(199);
     await settle();
@@ -263,23 +285,26 @@ describe('preview session snapshots', () => {
     const clock = new FakeClock();
     const posts: PreviewSessionMessage[] = [];
     const calls = deferredClient();
+    let text = 'latest';
     const session = new PreviewSession({
       documentUri: 'file:///bound.dsl',
-      readText: () => 'latest',
+      readDocuments: () => [{ documentUri: 'file:///bound.dsl', text }],
+      allowedRoots: () => [],
       createService: () => calls.client,
       post: (message) => posts.push(message),
       clock,
     });
 
     session.start();
-    session.documentChanged('file:///bound.dsl', 'new buffer');
+    text = 'new buffer';
+    session.documentChanged('file:///bound.dsl');
     calls.requests[0].resolve(responseFor(calls.requests[0].request));
     await settle();
     assert.equal(posts.some((message) => message.type === 'result'), false);
     assert.equal(calls.requests.length, 1);
 
     clock.advance(200);
-    assert.equal(calls.requests[1].request.text, 'new buffer');
+    assert.equal(calls.requests[1].request.documents[0].text, 'new buffer');
     calls.requests[1].resolve(responseFor(calls.requests[1].request));
     await settle();
     assert.deepEqual(posts.filter((message) => message.type === 'result').map(({ revision }) => revision), [2]);
@@ -290,28 +315,121 @@ describe('preview session snapshots', () => {
     const clock = new FakeClock();
     const posts: PreviewSessionMessage[] = [];
     const calls = deferredClient();
+    let text = 'initial';
     const session = new PreviewSession({
       documentUri: 'file:///bound.dsl',
-      readText: () => 'initial',
+      readDocuments: () => [{ documentUri: 'file:///bound.dsl', text }],
+      allowedRoots: () => [],
       createService: () => calls.client,
       post: (message) => posts.push(message),
       clock,
     });
 
     session.start();
-    session.documentChanged('file:///bound.dsl', 'middle edit');
+    text = 'middle edit';
+    session.documentChanged('file:///bound.dsl');
     clock.advance(200);
     assert.equal(calls.requests.length, 1, 'a second request must wait for the in-flight response');
-    session.documentChanged('file:///bound.dsl', 'newest edit');
+    text = 'newest edit';
+    session.documentChanged('file:///bound.dsl');
     clock.advance(200);
     assert.equal(calls.requests.length, 1, 'edits must not create parallel requests');
     calls.requests[0].resolve(responseFor(calls.requests[0].request));
     await settle();
     assert.equal(calls.requests.length, 2);
-    assert.equal(calls.requests[1].request.text, 'newest edit');
+    assert.equal(calls.requests[1].request.documents[0].text, 'newest edit');
     calls.requests[1].resolve(responseFor(calls.requests[1].request));
     await settle();
     assert.deepEqual(posts.filter((message) => message.type === 'result').map(({ revision }) => revision), [3]);
+    await session.dispose();
+  });
+
+  it('captures immutable complete open-document snapshots and allowed roots per revision', async () => {
+    const clock = new FakeClock();
+    const calls = deferredClient();
+    let documents = [
+      { documentUri: 'file:///company/main.kontur', text: 'entry v1' },
+      { documentUri: 'file:///bookshop/bookshop.dsl', text: 'dependency v1' },
+    ];
+    let roots = ['file:///company', 'file:///bookshop'];
+    const session = new PreviewSession({
+      documentUri: 'file:///company/main.kontur',
+      readDocuments: () => documents,
+      allowedRoots: () => roots,
+      createService: () => calls.client,
+      post: () => {},
+      clock,
+    });
+
+    session.start();
+    documents = [documents[0], { ...documents[1], text: 'dependency v2' }];
+    roots = ['file:///company'];
+    session.documentChanged('file:///bookshop/bookshop.dsl');
+    assert.equal(calls.requests[0].request.documents[1].text, 'dependency v1');
+    assert.deepEqual(calls.requests[0].request.allowedRoots, ['file:///company', 'file:///bookshop']);
+    clock.advance(200);
+    calls.requests[0].resolve(responseFor(calls.requests[0].request));
+    await settle();
+    assert.equal(calls.requests[1].request.documents[1].text, 'dependency v2');
+    assert.deepEqual(calls.requests[1].request.allowedRoots, ['file:///company']);
+    await session.dispose();
+  });
+
+  it('recompiles on trusted-root removal and addition without a document edit', async () => {
+    const calls = deferredClient();
+    let roots = ['file:///company', 'file:///bookshop'];
+    const session = new PreviewSession({
+      documentUri: 'file:///company/main.dsl',
+      readDocuments: () => [{ documentUri: 'file:///company/main.dsl', text: 'unchanged entry' }],
+      allowedRoots: () => roots,
+      createService: () => calls.client,
+      post: () => {},
+    });
+
+    session.start();
+    calls.requests[0].resolve(responseFor(calls.requests[0].request));
+    await settle();
+    roots = ['file:///company'];
+    session.refresh();
+    assert.deepEqual(calls.requests[1].request.allowedRoots, roots);
+    calls.requests[1].resolve(responseFor(calls.requests[1].request));
+    await settle();
+    roots = ['file:///company', 'file:///bookshop'];
+    session.refresh();
+    assert.deepEqual(calls.requests[2].request.allowedRoots, roots);
+    await session.dispose();
+  });
+
+  it('rechecks a newly opened dependency while its import is being discovered', async () => {
+    const clock = new FakeClock();
+    const calls = deferredClient();
+    const entryUri = 'file:///company/main.dsl';
+    const dependencyUri = 'file:///bookshop/bookshop.dsl';
+    let documents = [{ documentUri: entryUri, text: 'entry v1' }];
+    const session = new PreviewSession({
+      documentUri: entryUri,
+      readDocuments: () => documents,
+      allowedRoots: () => ['file:///company', 'file:///bookshop'],
+      createService: () => calls.client,
+      post: () => {},
+      clock,
+    });
+
+    session.start();
+    calls.requests[0].resolve(responseFor(calls.requests[0].request));
+    await settle();
+
+    documents = [{ documentUri: entryUri, text: 'entry imports Bookshop' }];
+    session.documentChanged(entryUri);
+    clock.advance(200);
+    documents = [...documents, { documentUri: dependencyUri, text: 'unsaved Bookshop' }];
+    session.documentAvailabilityChanged(dependencyUri);
+    calls.requests[1].resolve(responseFor(calls.requests[1].request));
+    await settle();
+    clock.advance(200);
+
+    assert.equal(calls.requests.length, 3, 'opening a newly discovered file must supersede the in-flight snapshot');
+    assert.deepEqual(calls.requests[2].request.documents, documents);
     await session.dispose();
   });
 
@@ -321,13 +439,14 @@ describe('preview session snapshots', () => {
     const calls = deferredClient();
     const session = new PreviewSession({
       documentUri: 'file:///bound.dsl',
-      readText: () => 'latest',
+      readDocuments: () => [{ documentUri: 'file:///bound.dsl', text: 'latest' }],
+      allowedRoots: () => [],
       createService: () => calls.client,
       post: (message) => posts.push(message),
       clock,
     });
     session.start();
-    session.documentChanged('file:///bound.dsl', 'newer');
+    session.documentChanged('file:///bound.dsl');
     calls.requests[0].reject(new Error('old child failure'));
     await settle();
     assert.equal(posts.some((message) => message.type === 'host-error'), false);
@@ -336,7 +455,8 @@ describe('preview session snapshots', () => {
     const disposedPosts: PreviewSessionMessage[] = [];
     const disposedSession = new PreviewSession({
       documentUri: 'file:///disposed.dsl',
-      readText: () => 'source',
+      readDocuments: () => [{ documentUri: 'file:///disposed.dsl', text: 'source' }],
+      allowedRoots: () => [],
       createService: () => disposedCalls.client,
       post: (message) => disposedPosts.push(message),
       clock: new FakeClock(),
@@ -357,7 +477,8 @@ describe('preview session snapshots', () => {
     let serviceNumber = 0;
     const session = new PreviewSession({
       documentUri: 'file:///bound.dsl',
-      readText: () => text,
+      readDocuments: () => [{ documentUri: 'file:///bound.dsl', text }],
+      allowedRoots: () => [],
       createService: () => (++serviceNumber === 1 ? failed.client : replacement.client),
       post: (message) => posts.push(message),
       clock: new FakeClock(),
@@ -368,7 +489,7 @@ describe('preview session snapshots', () => {
     assert.equal(posts.at(-1)?.type, 'host-error');
     text = 'latest unsaved text';
     session.retry();
-    assert.equal(replacement.requests[0].request.text, 'latest unsaved text');
+    assert.equal(replacement.requests[0].request.documents[0].text, 'latest unsaved text');
     assert.equal(replacement.requests[0].request.revision, 2);
     replacement.requests[0].resolve(responseFor(replacement.requests[0].request));
     await settle();
@@ -432,13 +553,14 @@ function deferredClient() {
 
 function responseFor(request: import('../serviceProcess').PreviewRequest) {
   return {
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     revision: request.revision,
-    documentUri: request.documentUri,
+    entryUri: request.entryUri,
+    dependencies: [{ documentUri: request.entryUri, state: 'loaded' as const, sourceId: 'main.dsl' }],
     result: {
       schemaVersion: 1 as const,
       status: 'error' as const,
-      diagnostics: [{ code: 'syntax', severity: 'error' as const, message: request.text, location: null }],
+      diagnostics: [{ code: 'syntax', severity: 'error' as const, message: request.documents[0].text, location: null }],
     },
   };
 }

@@ -9,6 +9,8 @@ const testOut = resolve(root, 'test');
 const media = resolve(root, 'media');
 const preview = resolve(root, '../preview');
 const repoRoot = resolve(root, '../..');
+const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' });
+const buildStamp = `built ${new Date().toISOString().replace('T', ' ').replace(/:\d{2}\.\d{3}Z$/, ' UTC')} · ${commit.status === 0 ? commit.stdout.trim() : 'unknown'}`;
 rmSync(dist, { recursive: true, force: true });
 rmSync(testOut, { recursive: true, force: true });
 rmSync(media, { recursive: true, force: true });
@@ -33,6 +35,7 @@ const result = spawnSync('npx', [
   '--format=cjs',
   '--target=node20',
   '--external:vscode',
+  `--define:__BUILD_STAMP__=${JSON.stringify(buildStamp)}`,
   '--outfile=dist/extension.cjs',
 ], { cwd: root, stdio: 'inherit' });
 if (result.status !== 0) process.exit(result.status ?? 1);

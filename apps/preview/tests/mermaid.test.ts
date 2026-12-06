@@ -45,3 +45,22 @@ it('keeps hostile Mermaid and HTML punctuation inside escaped labels', () => {
   expect(definition).not.toContain('<script>');
   expect(definition).not.toContain('<svg');
 });
+
+it('marks external workspace provenance without adding workspace boxes', () => {
+  const composed = {
+    ...view,
+    elements: view.elements.map((element, index) => ({
+      ...element,
+      workspaceId: index === 1 ? 'bookshop' : 'main',
+    })),
+    boundaries: view.boundaries.map((boundary) => ({ ...boundary, workspaceId: 'main' })),
+    relationships: view.relationships.map((relationship) => ({ ...relationship, workspaceId: 'main' })),
+  };
+  const definition = buildMermaidDefinition(composed, {
+    mainWorkspaceId: 'main',
+    workspaces: [{ id: 'main', name: 'Company' }, { id: 'bookshop', name: 'Bookshop <external>' }],
+  });
+  expect((definition.match(/^subgraph /gm) ?? [])).toHaveLength(view.boundaries.length);
+  expect(definition).toContain('Workspace: Bookshop &lt;external&gt;');
+  expect(definition).not.toContain('<external>');
+});

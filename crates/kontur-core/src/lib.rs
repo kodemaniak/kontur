@@ -1,3 +1,4 @@
+pub mod composition;
 pub mod diagnostic;
 pub mod model;
 pub mod parser;
@@ -7,12 +8,24 @@ pub mod validate;
 pub mod view;
 
 use diagnostic::Diagnostic;
-use model::{ResolvedView, ViewKey, Workspace};
+use model::{ResolvedComposedView, ResolvedView, ViewKey, Workspace};
 use source::SourceFile;
 
 pub fn compile_view(source: &SourceFile, key: &ViewKey) -> Result<ResolvedView, Vec<Diagnostic>> {
     let workspace = compile_workspace(source)?;
     view::project(&workspace, key)
+}
+
+pub fn compile_composed_view(
+    composition: &composition::ParsedComposition,
+    key: &ViewKey,
+) -> Result<ResolvedComposedView, Vec<Diagnostic>> {
+    let model = resolve::resolve_composition(composition)?;
+    let errors = validate::validate_composition(&model);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    view::project_composition(&model, key)
 }
 
 pub fn compile_single_view(source: &SourceFile) -> Result<ResolvedView, Vec<Diagnostic>> {

@@ -22,10 +22,28 @@ fn dsl(label: &str) -> String {
 
 fn frame(revision: u64, document_uri: &str, text: &str) -> Vec<u8> {
     json_frame(json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "revision": revision,
-        "documentUri": document_uri,
-        "text": text,
+        "entryUri": document_uri,
+        "documents": [{ "documentUri": document_uri, "text": text }],
+        "allowedRoots": [],
+    }))
+}
+
+fn composition_frame(
+    revision: u64,
+    entry_uri: &str,
+    documents: Vec<(&str, &str)>,
+    allowed_roots: &[String],
+) -> Vec<u8> {
+    json_frame(json!({
+        "schemaVersion": 2,
+        "revision": revision,
+        "entryUri": entry_uri,
+        "documents": documents.into_iter().map(|(document_uri, text)| {
+            json!({"documentUri": document_uri, "text": text})
+        }).collect::<Vec<_>>(),
+        "allowedRoots": allowed_roots,
     }))
 }
 
@@ -37,10 +55,11 @@ fn json_frame(value: Value) -> Vec<u8> {
 
 fn protocol_request() -> Value {
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "revision": 1,
-        "documentUri": "file:///test.dsl",
-        "text": dsl("test"),
+        "entryUri": "file:///test.dsl",
+        "documents": [{"documentUri":"file:///test.dsl", "text":dsl("test")}],
+        "allowedRoots": [],
     })
 }
 
@@ -106,15 +125,29 @@ fn preview_service_compiles_chunked_snapshots_without_reading_or_changing_the_fi
     let saved_text = dsl("saved label");
     let buffer_text = dsl("unsaved Δ label");
     fs::write(&path, &saved_text).unwrap();
-    let missing_uri = format!("file:///kontur-missing-{}.dsl", std::process::id());
+    let canonical_source = fs::canonicalize(&path)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let second_path = std::env::temp_dir().join(format!(
+        "kontur-preview-service-second-{}.dsl",
+        std::process::id()
+    ));
+    fs::write(&second_path, dsl("second disk")).unwrap();
+    let second_source = fs::canonicalize(&second_path)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let second_uri = format!("file://{}", second_path.display());
     let requests = [
         frame(1, &uri, &buffer_text),
-        frame(2, &missing_uri, &dsl("nonexistent source")),
+        frame(2, &second_uri, &dsl("second buffer")),
     ];
 
     let (output, input_error) = run_service(&requests, true);
     let unchanged_file = fs::read_to_string(&path).unwrap();
     let _ = fs::remove_file(path);
+    let _ = fs::remove_file(second_path);
     assert!(
         output.status.success(),
         "service should accept snapshots: {}",
@@ -132,7 +165,7 @@ fn preview_service_compiles_chunked_snapshots_without_reading_or_changing_the_fi
     let responses = responses(&output);
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0]["revision"], 1);
-    assert_eq!(responses[0]["documentUri"], uri);
+    assert_eq!(responses[0]["entryUri"], uri);
     assert_eq!(responses[0]["result"]["status"], "ok", "{}", responses[0]);
     assert_eq!(
         responses[0]["result"]["view"]["relationships"][0]["id"],
@@ -144,7 +177,7 @@ fn preview_service_compiles_chunked_snapshots_without_reading_or_changing_the_fi
     );
     assert_eq!(
         responses[0]["result"]["view"]["relationships"][0]["source"]["file"],
-        uri
+        canonical_source
     );
     assert_eq!(
         responses[0]["result"]["view"]["relationships"][0]["source"]["line"],
@@ -159,17 +192,23 @@ fn preview_service_compiles_chunked_snapshots_without_reading_or_changing_the_fi
         buffer_text.lines().nth(7).unwrap().chars().count() + 1
     );
     assert_eq!(responses[1]["revision"], 2);
-    assert_eq!(responses[1]["documentUri"], missing_uri);
+    assert_eq!(responses[1]["entryUri"], second_uri);
     assert_eq!(responses[1]["result"]["status"], "ok");
     assert_eq!(
         responses[1]["result"]["view"]["relationships"][0]["source"]["file"],
-        missing_uri
+        second_source
     );
 }
 
 #[test]
 fn preview_service_recovers_after_a_source_error_without_restarting() {
-    let uri = format!("file:///kontur-recovery-{}.dsl", std::process::id());
+    let path = std::env::temp_dir().join(format!("kontur-recovery-{}.dsl", std::process::id()));
+    fs::write(&path, dsl("saved")).unwrap();
+    let canonical_source = fs::canonicalize(&path)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let uri = format!("file://{}", path.display());
     let valid = dsl("before");
     let invalid = valid.replace(
         "!impliedRelationships false",
@@ -193,6 +232,7 @@ fn preview_service_recovers_after_a_source_error_without_restarting() {
         "service closed stdin before all frames arrived"
     );
     let responses = responses(&output);
+    let _ = fs::remove_file(path);
     assert_eq!(responses.len(), 3);
     assert_eq!(responses[0]["result"]["status"], "ok");
     assert_eq!(responses[1]["result"]["status"], "error");
@@ -202,7 +242,7 @@ fn preview_service_recovers_after_a_source_error_without_restarting() {
     );
     assert_eq!(
         responses[1]["result"]["diagnostics"][0]["location"]["file"],
-        uri
+        canonical_source
     );
     assert_eq!(
         responses[1]["result"]["diagnostics"][0]["location"]["line"],
@@ -231,7 +271,7 @@ fn preview_service_rejects_malformed_and_truncated_frames_but_accepts_clean_eof(
 #[test]
 fn preview_service_rejects_unknown_schema_versions() {
     let mut request = protocol_request();
-    request["schemaVersion"] = json!(2);
+    request["schemaVersion"] = json!(1);
     expect_protocol_failure(&json_frame(request));
 }
 
@@ -247,7 +287,7 @@ fn preview_service_rejects_zero_or_unsafe_revisions_and_empty_uris() {
     for (field, value) in [
         ("revision", json!(0)),
         ("revision", json!(9_007_199_254_740_992_u64)),
-        ("documentUri", json!("")),
+        ("entryUri", json!("")),
     ] {
         let mut request = protocol_request();
         request[field] = value;
@@ -262,18 +302,74 @@ fn preview_service_rejects_wrong_field_types_and_missing_fields() {
     expect_protocol_failure(&json_frame(wrong_type));
 
     let mut missing = protocol_request();
-    missing.as_object_mut().unwrap().remove("text");
+    missing.as_object_mut().unwrap().remove("documents");
     expect_protocol_failure(&json_frame(missing));
 }
 
 #[test]
+fn preview_service_rejects_nonlocal_or_ambiguous_request_uris() {
+    for uri in [
+        "https://example.test/workspace.dsl",
+        "file://remote-host/workspace.dsl",
+        "file:///workspace.dsl?revision=1",
+        "file:///workspace.dsl#section",
+        "file:///workspace%2G.dsl",
+    ] {
+        let mut request = protocol_request();
+        request["entryUri"] = json!(uri);
+        expect_protocol_failure(&json_frame(request));
+    }
+
+    let mut duplicate = protocol_request();
+    duplicate["documents"] = json!([
+        {"documentUri":"file:///workspace.dsl", "text":dsl("first")},
+        {"documentUri":"file:///workspace.dsl", "text":dsl("second")}
+    ]);
+    expect_protocol_failure(&json_frame(duplicate));
+}
+
+#[test]
+fn preview_service_rejects_excess_document_and_root_counts_and_nested_fields() {
+    let mut excess_documents = protocol_request();
+    excess_documents["documents"] = json!(
+        (0..129)
+            .map(|_| json!({"documentUri":"file:///workspace.dsl", "text":""}))
+            .collect::<Vec<_>>()
+    );
+    expect_protocol_failure(&json_frame(excess_documents));
+
+    let mut excess_roots = protocol_request();
+    excess_roots["allowedRoots"] = json!((0..129).map(|_| "file:///workspace").collect::<Vec<_>>());
+    expect_protocol_failure(&json_frame(excess_roots));
+
+    let mut nested_field = protocol_request();
+    nested_field["documents"][0]["unexpected"] = json!(true);
+    expect_protocol_failure(&json_frame(nested_field));
+}
+
+#[test]
+fn preview_service_returns_a_recoverable_error_for_a_missing_entry_file() {
+    let path = std::env::temp_dir().join(format!(
+        "kontur-preview-missing-entry-{}.dsl",
+        std::process::id()
+    ));
+    let uri = format!("file://{}", path.display());
+    let (output, _) = run_service(&[frame(1, &uri, &dsl("unsaved"))], false);
+    assert!(output.status.success());
+    let response = &responses(&output)[0];
+    assert_eq!(response["result"]["status"], "error");
+    assert!(response["result"]["diagnostics"][0]["location"].is_null());
+    assert!(response["dependencies"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn preview_service_rejects_oversized_input_frames() {
-    let oversized_text = "x".repeat(5 * 1024 * 1024);
+    let oversized_text = "x".repeat(5 * 1024 * 1024 + 1);
     expect_protocol_failure(&frame(1, "file:///large-input.dsl", &oversized_text));
 }
 
 #[test]
-fn preview_service_rejects_oversized_result_frames() {
+fn preview_service_rejects_overlong_entry_uris_before_loading() {
     let large_uri = format!("file://{}", "u".repeat(1_100_000));
     let oversized_result = frame(1, &large_uri, &dsl("large output"));
     let (output, _) = run_service(&[oversized_result], false);
@@ -289,4 +385,206 @@ fn preview_service_rejects_oversized_result_frames() {
         !output.stderr.is_empty(),
         "oversized result needs an operational diagnostic"
     );
+}
+
+#[test]
+fn preview_service_accepts_valid_encoded_frames_larger_than_five_mib() {
+    let path = std::env::temp_dir().join(format!(
+        "kontur-preview-large-frame-{}.dsl",
+        std::process::id()
+    ));
+    fs::write(&path, dsl("saved")).unwrap();
+    let text = format!("{}{}", dsl("large frame"), "\n".repeat(2_650_000));
+    let uri = format!("file://{}", path.display());
+    let frame = frame(1, &uri, &text);
+    assert!(frame.len() > 5 * 1024 * 1024);
+    let (output, _) = run_service(&[frame], false);
+    let _ = fs::remove_file(path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(responses(&output)[0]["result"]["status"], "ok");
+}
+
+#[test]
+fn preview_service_compiles_namespaced_external_workspaces() {
+    let root = std::env::temp_dir().join(format!("kontur-preview-composed-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let namespaced = dsl("test").replace(
+        "    !impliedRelationships false",
+        "    namespace \"acme.test\"\n    !impliedRelationships false",
+    );
+    let imported = dsl("test")
+        .replace(
+            "    !impliedRelationships false",
+            "    !external \"other.kontur\" as other\n    !impliedRelationships false",
+        )
+        .replace("\"main\"", "\"dependency-view\"");
+    let namespaced_path = root.join("namespaced.dsl");
+    let imported_path = root.join("imported.dsl");
+    fs::write(&namespaced_path, &namespaced).unwrap();
+    fs::write(&imported_path, &imported).unwrap();
+    fs::write(root.join("other.kontur"), dsl("other")).unwrap();
+    let frames = [
+        frame(
+            1,
+            &format!("file://{}", namespaced_path.display()),
+            &namespaced,
+        ),
+        frame(2, &format!("file://{}", imported_path.display()), &imported),
+    ];
+    let (output, _) = run_service(&frames, false);
+    let _ = fs::remove_dir_all(root);
+    assert!(output.status.success());
+    let responses = responses(&output);
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[0]["result"]["status"], "ok");
+    assert_eq!(responses[1]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[1]["result"]["status"], "ok");
+    assert_eq!(responses[1]["result"]["view"]["key"], "dependency-view");
+    assert_eq!(responses[1]["dependencies"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn preview_service_uses_reachable_dependency_snapshots_and_recovers_missing_targets() {
+    let root = std::env::temp_dir().join(format!("kontur-preview-recovery-{}", std::process::id()));
+    let company = root.join("company files");
+    let bookshop = root.join("bookshop Δ#1");
+    fs::create_dir_all(&company).unwrap();
+    fs::create_dir_all(&bookshop).unwrap();
+    let entry = company.join("main.dsl");
+    let dependency = bookshop.join("book shop.kontur");
+    let entry_text = "workspace \"Company\" {\n    !external \"../bookshop Δ#1/book shop.kontur\" as bookshop\n    !impliedRelationships false\n    model {\n        customer = person \"Customer\"\n        orders_relationship = customer -> bookshop.app \"Places an order\"\n    }\n    views { container bookshop.system \"main\" { include customer bookshop.app } }\n}\n".to_owned();
+    let disk_dependency = dsl("saved label");
+    let buffer_dependency = disk_dependency.replace(
+        "app = container \"Application\"",
+        "app = container \"Unsaved Orders\"",
+    );
+    fs::write(&entry, &entry_text).unwrap();
+    fs::write(&dependency, &disk_dependency).unwrap();
+    let entry_uri = format!("file://{}", entry.display())
+        .replace(' ', "%20")
+        .replace('Δ', "%CE%94")
+        .replace('#', "%23");
+    let dependency_uri = format!("file://{}", dependency.display())
+        .replace(' ', "%20")
+        .replace('Δ', "%CE%94")
+        .replace('#', "%23");
+    let allowed_root = format!("file://{}", bookshop.display())
+        .replace(' ', "%20")
+        .replace('Δ', "%CE%94")
+        .replace('#', "%23");
+    let requests = [
+        composition_frame(
+            1,
+            &entry_uri,
+            vec![
+                (&entry_uri, &entry_text),
+                (&dependency_uri, &buffer_dependency),
+            ],
+            std::slice::from_ref(&allowed_root),
+        ),
+        composition_frame(
+            2,
+            &entry_uri,
+            vec![(&entry_uri, &entry_text)],
+            std::slice::from_ref(&allowed_root),
+        ),
+    ];
+    fs::remove_file(&dependency).unwrap();
+    let (missing_output, _) = run_service(&requests[1..], false);
+    assert!(missing_output.status.success());
+    let missing = responses(&missing_output);
+    assert_eq!(missing[0]["result"]["status"], "error");
+    assert!(
+        missing[0]["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| {
+                dependency["state"] == "missing" && dependency["documentUri"] == dependency_uri
+            }),
+        "unexpected missing response: {missing:?}"
+    );
+
+    fs::write(&dependency, &disk_dependency).unwrap();
+    let (output, _) = run_service(&requests[..1], false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let result = &responses(&output)[0];
+    assert_eq!(result["result"]["status"], "ok");
+    assert_eq!(
+        result["result"]["view"]["elements"][1]["name"],
+        "Unsaved Orders"
+    );
+    assert_eq!(fs::read_to_string(&dependency).unwrap(), disk_dependency);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn preview_service_returns_composed_failures_and_recovers_after_dependency_correction() {
+    let root = std::env::temp_dir().join(format!("kontur-preview-invalid-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let entry = root.join("company.dsl");
+    let dependency = root.join("bookshop.kontur");
+    let entry_text = dsl("company label").replace(
+        "    !impliedRelationships false",
+        "    !external \"bookshop.kontur\" as bookshop\n    !impliedRelationships false",
+    );
+    let valid_dependency = dsl("bookshop label");
+    fs::write(&entry, &entry_text).unwrap();
+    fs::write(&dependency, &valid_dependency).unwrap();
+    let entry_uri = format!("file://{}", entry.display());
+    let dependency_uri = format!("file://{}", dependency.display());
+    let invalid_dependency = "workspace \"Broken\" {\n  nope = ???\n}\n";
+    let requests = [
+        composition_frame(
+            1,
+            &entry_uri,
+            vec![
+                (&entry_uri, &entry_text),
+                (&dependency_uri, &valid_dependency),
+            ],
+            &[],
+        ),
+        composition_frame(
+            2,
+            &entry_uri,
+            vec![
+                (&entry_uri, &entry_text),
+                (&dependency_uri, invalid_dependency),
+            ],
+            &[],
+        ),
+        composition_frame(
+            3,
+            &entry_uri,
+            vec![
+                (&entry_uri, &entry_text),
+                (&dependency_uri, &valid_dependency),
+            ],
+            &[],
+        ),
+    ];
+    let (output, _) = run_service(&requests, false);
+    let _ = fs::remove_dir_all(root);
+    assert!(output.status.success());
+    let responses = responses(&output);
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[0]["result"]["status"], "ok");
+    assert_eq!(responses[1]["result"]["schemaVersion"], 3);
+    assert_eq!(responses[1]["result"]["status"], "error");
+    assert_eq!(
+        responses[1]["result"]["diagnostics"][0]["location"]["file"],
+        dependency.display().to_string()
+    );
+    assert_eq!(responses[1]["dependencies"][1]["state"], "loaded");
+    assert_eq!(responses[2]["result"]["status"], "ok");
 }

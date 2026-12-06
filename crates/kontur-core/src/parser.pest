@@ -1,5 +1,8 @@
-workspace = { SOI ~ line_ends* ~ "workspace" ~ quoted_string ~ "{" ~ line_ends* ~ implied_directive? ~ line_ends* ~ model_block ~ line_ends* ~ views_block ~ line_ends* ~ "}" ~ line_ends* ~ EOI }
+workspace = { SOI ~ line_ends* ~ "workspace" ~ quoted_string ~ "{" ~ line_ends* ~ (header_item ~ line_ends*)* ~ model_block ~ line_ends* ~ views_block ~ line_ends* ~ "}" ~ line_ends* ~ EOI }
+header_item = _{ namespace_decl | implied_directive | external_decl }
+namespace_decl = { "namespace" ~ quoted_string }
 implied_directive = { "!impliedRelationships" ~ "false" }
+external_decl = { "!external" ~ quoted_string ~ "as" ~ identifier }
 
 model_block = { "model" ~ "{" ~ line_ends* ~ (model_item ~ (line_ends+ ~ model_item)*)? ~ line_ends* ~ "}" }
 model_item = { person_decl | software_system_decl | relationship_decl }
@@ -8,15 +11,16 @@ software_system_decl = { identifier ~ "=" ~ "softwareSystem" ~ quoted_string ~ q
 container_decl = { identifier ~ "=" ~ "container" ~ quoted_string ~ quoted_string? ~ quoted_string? ~ tags_block? }
 tags_block = { "{" ~ line_ends* ~ tag_stmt ~ line_ends* ~ "}" }
 tag_stmt = { "tags" ~ quoted_string }
-relationship_decl = { identifier ~ "=" ~ identifier ~ "->" ~ identifier ~ quoted_string ~ quoted_string? }
+relationship_decl = { identifier ~ "=" ~ element_reference ~ "->" ~ element_reference ~ quoted_string ~ quoted_string? }
 
 views_block = { "views" ~ "{" ~ line_ends* ~ container_view ~ line_ends* ~ "}" }
-container_view = { "container" ~ identifier ~ quoted_string ~ "{" ~ line_ends* ~ (view_item ~ (line_ends+ ~ view_item)*)? ~ line_ends* ~ "}" }
+container_view = { "container" ~ element_reference ~ quoted_string ~ "{" ~ line_ends* ~ (view_item ~ (line_ends+ ~ view_item)*)? ~ line_ends* ~ "}" }
 view_item = { include_stmt | auto_layout }
-include_stmt = ${ "include" ~ HSPACE+ ~ identifier ~ (HSPACE+ ~ identifier)* }
+include_stmt = ${ "include" ~ HSPACE+ ~ element_reference ~ (HSPACE+ ~ element_reference)* }
 auto_layout = { "autoLayout" ~ "lr" }
 
 identifier = @{ (ASCII_ALPHANUMERIC | "_")+ }
+element_reference = @{ identifier ~ ("." ~ identifier)? }
 quoted_string = @{ "\"" ~ ("\\" ~ ("\\" | "\"") | !("\"" | "\\" | NEWLINE) ~ ANY)* ~ "\"" }
 line_ends = _{ HSPACE* ~ line_comment? ~ NEWLINE }
 line_comment = _{ "//" ~ (!NEWLINE ~ ANY)* }

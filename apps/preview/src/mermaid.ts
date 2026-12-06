@@ -1,6 +1,16 @@
-import type { ResolvedViewDto } from './contract';
+import type { ResolvedViewDto, WorkspaceDto } from './contract';
 
-export function buildMermaidDefinition(view: ResolvedViewDto): string {
+export function buildMermaidDefinition(
+  view: ResolvedViewDto,
+  provenance?: { mainWorkspaceId: string; workspaces: WorkspaceDto[] },
+): string {
+  const workspaceNames = new Map(provenance?.workspaces.map(({ id, name }) => [id, name]));
+  const hint = (item: { id: string; workspaceId?: string }) => {
+    const name = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
+      ? workspaceNames.get(item.workspaceId)
+      : undefined;
+    return name ? `Workspace: ${name}` : undefined;
+  };
   const elementIds = new Map(view.elements.map((element, index) => [element.id, `n${index}`]));
   const boundaryIds = new Map(view.boundaries.map((boundary, index) => [boundary.id, `s${index}`]));
   const definitions = ['flowchart LR'];
@@ -8,10 +18,14 @@ export function buildMermaidDefinition(view: ResolvedViewDto): string {
 
   for (const boundary of view.boundaries) {
     const boundaryToken = boundaryIds.get(boundary.id)!;
-    definitions.push(`subgraph ${boundaryToken}["${escapeHtml(boundary.name)}"]`, 'direction LR');
+    const boundaryHint = hint(boundary);
+    definitions.push(
+      `subgraph ${boundaryToken}["${escapeHtml(boundary.name)}${boundaryHint ? `<br/>${escapeHtml(boundaryHint)}` : ''}"]`,
+      'direction LR',
+    );
     for (const element of view.elements.filter((candidate) => candidate.parentId === boundary.id)) {
       const id = elementIds.get(element.id)!;
-      definitions.push(`  ${id}["${elementLabel(element.kind, element.name, element.description, element.technology)}"]`);
+      definitions.push(`  ${id}["${elementLabel(element.kind, element.name, element.description, element.technology, hint(element))}"]`);
       classes.container.push(id);
       if (element.tags.includes('Database')) classes.database.push(id);
     }
@@ -20,13 +34,14 @@ export function buildMermaidDefinition(view: ResolvedViewDto): string {
 
   for (const element of view.elements.filter((candidate) => candidate.kind === 'person')) {
     const id = elementIds.get(element.id)!;
-    definitions.push(`${id}["${elementLabel('person', element.name, element.description, element.technology)}"]`);
+    definitions.push(`${id}["${elementLabel('person', element.name, element.description, element.technology, hint(element))}"]`);
     classes.person.push(id);
   }
 
   for (const relationship of view.relationships) {
     const label = escapeHtml([relationship.label, relationship.technology].filter(Boolean).join(' · '));
-    definitions.push(`${elementIds.get(relationship.sourceId)} -->|"${label}"| ${elementIds.get(relationship.targetId)}`);
+    const relationshipHint = hint(relationship);
+    definitions.push(`${elementIds.get(relationship.sourceId)} -->|"${relationshipHint ? `${label} · ${escapeHtml(relationshipHint)}` : label}"| ${elementIds.get(relationship.targetId)}`);
   }
 
   for (const [kind, ids] of Object.entries(classes)) {
@@ -40,8 +55,8 @@ export function buildMermaidDefinition(view: ResolvedViewDto): string {
   return definitions.join('\n');
 }
 
-function elementLabel(kind: string, name: string, description: string | null, technology: string | null): string {
-  return [kind.toUpperCase(), name, description, technology]
+function elementLabel(kind: string, name: string, description: string | null, technology: string | null, hint?: string): string {
+  return [kind.toUpperCase(), name, description, technology, hint]
     .filter((line): line is string => typeof line === 'string' && line.length > 0)
     .map(escapeHtml)
     .join('<br/>');

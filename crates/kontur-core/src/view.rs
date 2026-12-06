@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, sort_diagnostics};
-use crate::model::{ElementId, ElementKind, ResolvedView, SystemBoundary, ViewKey, Workspace};
+use crate::model::{
+    ComposedBoundary, ComposedElement, ComposedRelationship, ElementId, ElementKind,
+    ResolvedComposedView, ResolvedView, SystemBoundary, ViewKey, Workspace,
+};
 
 pub fn project(workspace: &Workspace, key: &ViewKey) -> Result<ResolvedView, Vec<Diagnostic>> {
     let mut matches = workspace.views.iter().filter(|view| &view.key == key);
@@ -118,6 +121,186 @@ pub fn project(workspace: &Workspace, key: &ViewKey) -> Result<ResolvedView, Vec
         key: view.key.clone(),
         scope_id: view.scope_id.clone(),
         elements,
+        boundaries,
+        relationships,
+        layout_direction: view.layout_direction,
+    })
+}
+
+pub fn project_composition(
+    model: &crate::model::ComposedModel,
+    key: &ViewKey,
+) -> Result<ResolvedComposedView, Vec<Diagnostic>> {
+    let Some(main) = model
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.id == model.main_workspace)
+    else {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::Composition,
+            "The main workspace is not present in the composition.",
+            None,
+        )]);
+    };
+    let mut views = main.workspace.views.iter().filter(|view| &view.key == key);
+    let Some(view) = views.next() else {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::ViewNotFound,
+            format!("View `{}` was not found in the main workspace.", key.0),
+            None,
+        )]);
+    };
+    if let Some(duplicate) = views.next() {
+        return Err(vec![
+            Diagnostic::error(
+                DiagnosticCode::Semantic,
+                format!("Duplicate view key `{}` in the main workspace.", key.0),
+                Some(duplicate.source.clone()),
+            )
+            .with_related("First view with this key is here.", view.source.clone()),
+        ]);
+    }
+
+    let elements: std::collections::HashMap<_, _> = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| {
+            workspace
+                .workspace
+                .elements
+                .iter()
+                .map(move |element| (element.id.clone(), (workspace, element)))
+        })
+        .collect();
+    let mut errors = Vec::new();
+    match elements
+        .get(&view.scope_id)
+        .map(|(_, element)| element.kind)
+    {
+        Some(ElementKind::SoftwareSystem) => {}
+        Some(_) => errors.push(semantic(
+            "A container view scope must be a software system.",
+            &view.scope_source,
+        )),
+        None => errors.push(semantic(
+            "A container view scope references an unknown element.",
+            &view.scope_source,
+        )),
+    }
+
+    let mut selected = HashSet::<ElementId>::new();
+    let mut parent_ids = HashSet::<ElementId>::new();
+    for (index, id) in view.includes.iter().enumerate() {
+        let source = view.include_sources.get(index).unwrap_or(&view.source);
+        let Some((_, element)) = elements.get(id) else {
+            errors.push(semantic(
+                "A view include references an unknown element.",
+                source,
+            ));
+            continue;
+        };
+        if !matches!(element.kind, ElementKind::Person | ElementKind::Container) {
+            errors.push(semantic(
+                "A container view can include only people and containers.",
+                source,
+            ));
+            continue;
+        }
+        if element.kind == ElementKind::Container {
+            let Some(parent_id) = &element.parent_id else {
+                errors.push(semantic(
+                    "A selected container must have a software system parent.",
+                    &element.source,
+                ));
+                continue;
+            };
+            match elements.get(parent_id).map(|(_, parent)| parent.kind) {
+                Some(ElementKind::SoftwareSystem) => {
+                    parent_ids.insert(parent_id.clone());
+                }
+                _ => {
+                    errors.push(semantic(
+                        "A selected container must have a software system parent.",
+                        &element.source,
+                    ));
+                    continue;
+                }
+            }
+        }
+        selected.insert(id.clone());
+    }
+    if !errors.is_empty() {
+        sort_diagnostics(&mut errors);
+        return Err(errors);
+    }
+
+    let projected_elements = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| {
+            workspace
+                .workspace
+                .elements
+                .iter()
+                .filter(|element| selected.contains(&element.id))
+                .map(move |element| ComposedElement {
+                    workspace_id: workspace.id.clone(),
+                    element: element.clone(),
+                })
+        })
+        .collect();
+    let boundaries = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| {
+            workspace
+                .workspace
+                .elements
+                .iter()
+                .filter(|element| parent_ids.contains(&element.id))
+                .map(move |element| ComposedBoundary {
+                    workspace_id: workspace.id.clone(),
+                    boundary: SystemBoundary {
+                        id: element.id.clone(),
+                        name: element.name.clone(),
+                        description: element.description.clone(),
+                        source: element.source.clone(),
+                    },
+                })
+        })
+        .collect();
+    let relationships = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| {
+            workspace
+                .workspace
+                .relationships
+                .iter()
+                .filter(|relationship| {
+                    selected.contains(&relationship.source_id)
+                        && selected.contains(&relationship.target_id)
+                })
+                .map(move |relationship| ComposedRelationship {
+                    workspace_id: workspace.id.clone(),
+                    relationship: relationship.clone(),
+                })
+        })
+        .collect();
+    Ok(ResolvedComposedView {
+        main_workspace: model.main_workspace.clone(),
+        view_workspace: model.main_workspace.clone(),
+        workspaces: model
+            .workspaces
+            .iter()
+            .map(|workspace| crate::model::WorkspaceInfo {
+                id: workspace.id.clone(),
+                name: workspace.name.clone(),
+            })
+            .collect(),
+        key: view.key.clone(),
+        scope_id: view.scope_id.clone(),
+        elements: projected_elements,
         boundaries,
         relationships,
         layout_direction: view.layout_direction,

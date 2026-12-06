@@ -2,13 +2,27 @@ use std::collections::HashMap;
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, sort_diagnostics};
 use crate::model::{
-    Element, ElementId, ElementKind, LayoutDirection, Relationship, RelationshipId, ViewDefinition,
-    ViewKey, Workspace,
+    ComposedModel, Element, ElementId, ElementKind, LayoutDirection, Relationship, RelationshipId,
+    ViewDefinition, ViewKey, Workspace, WorkspaceDefinition, WorkspaceId, WorkspaceImport,
 };
 use crate::parser::{IdentifierRef, ParsedElementKind, ParsedWorkspace};
-use crate::source::SourceSpan;
+use crate::source::{SourceId, SourceSpan};
 
 pub fn resolve(parsed: &ParsedWorkspace) -> Result<Workspace, Vec<Diagnostic>> {
+    if let Some(namespace) = &parsed.namespace {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::UnsupportedFeature,
+            "The single-workspace resolver does not support namespaced compositions.",
+            Some(namespace.span.clone()),
+        )]);
+    }
+    if let Some(external) = parsed.externals.first() {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::UnsupportedFeature,
+            "The single-workspace resolver does not load external workspaces.",
+            Some(external.span.clone()),
+        )]);
+    }
     let mut declarations: HashMap<String, SourceSpan> = HashMap::new();
     let mut errors = Vec::new();
     for (id, span) in parsed
@@ -137,6 +151,260 @@ pub fn resolve(parsed: &ParsedWorkspace) -> Result<Workspace, Vec<Diagnostic>> {
     }
 }
 
+pub fn resolve_composition(
+    composition: &crate::composition::ParsedComposition,
+) -> Result<ComposedModel, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut workspace_ids = HashMap::<SourceId, WorkspaceId>::new();
+    for unit in &composition.units {
+        workspace_ids.insert(
+            unit.source_id.clone(),
+            WorkspaceId(unit.source_id.0.clone()),
+        );
+    }
+    let Some(main_workspace) = workspace_ids.get(&composition.entry).cloned() else {
+        errors.push(Diagnostic::error(
+            DiagnosticCode::Composition,
+            "The entry workspace is missing from the composition.",
+            None,
+        ));
+        sort_diagnostics(&mut errors);
+        return Err(errors);
+    };
+
+    let mut elements_by_workspace = HashMap::<SourceId, HashMap<String, ElementId>>::new();
+    for unit in &composition.units {
+        let Some(workspace_id) = workspace_ids.get(&unit.source_id) else {
+            continue;
+        };
+        let mut declarations = HashMap::<String, SourceSpan>::new();
+        for (id, span) in unit
+            .workspace
+            .elements
+            .iter()
+            .map(|element| (&element.id, &element.span))
+            .chain(
+                unit.workspace
+                    .relationships
+                    .iter()
+                    .map(|relationship| (&relationship.id, &relationship.span)),
+            )
+        {
+            if let Some(first) = declarations.get(&id.value) {
+                errors.push(
+                    Diagnostic::error(
+                        DiagnosticCode::DuplicateIdentifier,
+                        format!("Identifier `{}` is declared more than once.", id.value),
+                        Some(id.span.clone()),
+                    )
+                    .with_related("First declaration is here.", first.clone()),
+                );
+            } else {
+                declarations.insert(id.value.clone(), span.clone());
+            }
+        }
+        let symbols = unit
+            .workspace
+            .elements
+            .iter()
+            .map(|element| {
+                (
+                    element.id.value.clone(),
+                    ElementId(workspace_id.qualify(&element.id.value)),
+                )
+            })
+            .collect();
+        elements_by_workspace.insert(unit.source_id.clone(), symbols);
+    }
+    if !errors.is_empty() {
+        sort_diagnostics(&mut errors);
+        return Err(errors);
+    }
+
+    let mut aliases = HashMap::<SourceId, HashMap<String, HashMap<String, ElementId>>>::new();
+    let mut model_imports = Vec::new();
+    for import in &composition.imports {
+        let (Some(importer), Some(target), Some(target_symbols)) = (
+            workspace_ids.get(&import.importer),
+            workspace_ids.get(&import.target),
+            elements_by_workspace.get(&import.target),
+        ) else {
+            errors.push(Diagnostic::error(
+                DiagnosticCode::Composition,
+                "An import refers to a workspace missing from the composition.",
+                Some(import.declaration.span.clone()),
+            ));
+            continue;
+        };
+        aliases.entry(import.importer.clone()).or_default().insert(
+            import.declaration.alias.value.clone(),
+            target_symbols.clone(),
+        );
+        model_imports.push(WorkspaceImport {
+            importer: importer.clone(),
+            alias: import.declaration.alias.value.clone(),
+            target: target.clone(),
+            source: import.declaration.span.clone(),
+        });
+    }
+    if !errors.is_empty() {
+        sort_diagnostics(&mut errors);
+        return Err(errors);
+    }
+
+    let mut workspaces = Vec::with_capacity(composition.units.len());
+    for unit in &composition.units {
+        let workspace_id = &workspace_ids[&unit.source_id];
+        let local_symbols = &elements_by_workspace[&unit.source_id];
+        let external_symbols = aliases.get(&unit.source_id);
+        let mut workspace = Workspace::default();
+
+        for parsed_element in &unit.workspace.elements {
+            let parent_id = parsed_element.parent.as_ref().and_then(|parent| {
+                match local_symbols.get(&parent.value) {
+                    Some(id) => Some(id.clone()),
+                    None => {
+                        errors.push(unknown_reference(&parent.value, &parent.span));
+                        None
+                    }
+                }
+            });
+            workspace.elements.push(Element {
+                id: local_symbols[&parsed_element.id.value].clone(),
+                kind: match parsed_element.kind {
+                    ParsedElementKind::Person => ElementKind::Person,
+                    ParsedElementKind::SoftwareSystem => ElementKind::SoftwareSystem,
+                    ParsedElementKind::Container => ElementKind::Container,
+                },
+                name: parsed_element.name.clone(),
+                description: parsed_element.description.clone(),
+                technology: parsed_element.technology.clone(),
+                tags: parsed_element.tags.clone(),
+                parent_id,
+                source: parsed_element.span.clone(),
+            });
+        }
+
+        for parsed_relationship in &unit.workspace.relationships {
+            let source_id = resolve_composed_element(
+                &parsed_relationship.source,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            let target_id = resolve_composed_element(
+                &parsed_relationship.target,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            if let (Some(source_id), Some(target_id)) = (source_id, target_id) {
+                workspace.relationships.push(Relationship {
+                    id: RelationshipId(workspace_id.qualify(&parsed_relationship.id.value)),
+                    source_id,
+                    target_id,
+                    description: parsed_relationship.description.clone(),
+                    technology: parsed_relationship.technology.clone(),
+                    source: parsed_relationship.span.clone(),
+                    source_endpoint: parsed_relationship.source.span.clone(),
+                    target_endpoint: parsed_relationship.target.span.clone(),
+                });
+            }
+        }
+
+        for parsed_view in &unit.workspace.views {
+            let scope_id = resolve_composed_element(
+                &parsed_view.scope,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            let mut includes = Vec::with_capacity(parsed_view.includes.len());
+            for include in &parsed_view.includes {
+                if let Some(id) =
+                    resolve_composed_element(include, local_symbols, external_symbols, &mut errors)
+                {
+                    includes.push(id);
+                }
+            }
+            if let Some(scope_id) = scope_id {
+                workspace.views.push(ViewDefinition {
+                    key: ViewKey(parsed_view.key.value.clone()),
+                    scope_id,
+                    includes,
+                    include_sources: parsed_view
+                        .includes
+                        .iter()
+                        .map(|include| include.span.clone())
+                        .collect(),
+                    scope_source: parsed_view.scope.span.clone(),
+                    layout_direction: parsed_view
+                        .layout_direction
+                        .as_ref()
+                        .map(|_| LayoutDirection::LeftToRight),
+                    source: parsed_view.span.clone(),
+                });
+            }
+        }
+
+        workspaces.push(WorkspaceDefinition {
+            id: workspace_id.clone(),
+            name: unit.workspace.name.clone(),
+            namespace: unit
+                .workspace
+                .namespace
+                .as_ref()
+                .map(|namespace| namespace.value.clone()),
+            name_source: unit.workspace.name_source.clone(),
+            workspace,
+        });
+    }
+
+    if errors.is_empty() {
+        Ok(ComposedModel {
+            main_workspace,
+            workspaces,
+            imports: model_imports,
+        })
+    } else {
+        sort_diagnostics(&mut errors);
+        Err(errors)
+    }
+}
+
+fn resolve_composed_element(
+    reference: &IdentifierRef,
+    local: &HashMap<String, ElementId>,
+    external: Option<&HashMap<String, HashMap<String, ElementId>>>,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<ElementId> {
+    if let Some((alias, member)) = reference.value.split_once('.') {
+        if member.contains('.') {
+            errors.push(unknown_reference(&reference.value, &reference.span));
+            return None;
+        }
+        if let Some(symbols) = external.and_then(|aliases| aliases.get(alias)) {
+            return match symbols.get(member) {
+                Some(id) => Some(id.clone()),
+                None => {
+                    errors.push(unknown_reference(&reference.value, &reference.span));
+                    None
+                }
+            };
+        }
+        errors.push(unknown_reference(alias, &reference.span));
+        None
+    } else {
+        match local.get(&reference.value) {
+            Some(id) => Some(id.clone()),
+            None => {
+                errors.push(unknown_reference(&reference.value, &reference.span));
+                None
+            }
+        }
+    }
+}
+
 fn resolve_element(
     reference: &IdentifierRef,
     elements: &HashMap<String, ElementId>,
@@ -165,6 +433,388 @@ mod tests {
     use crate::diagnostic::DiagnosticCode;
     use crate::parser::parse;
     use crate::source::SourceFile;
+
+    #[test]
+    fn resolves_company_references_into_a_separate_bookshop_workspace() {
+        use crate::composition::{ParsedSource, SourceImport, assemble};
+
+        let company = SourceFile::new(
+            "company",
+            "company.kontur",
+            r#"workspace "Company" {
+    namespace "acme.company"
+    !external "bookshop.kontur" as bs
+    !impliedRelationships false
+    model {
+        customer = person "Customer"
+        ordering = customer -> bs.orders "Places orders"
+        order_status = customer -> bs.orders "Checks order status"
+    }
+    views { container bs.shop "main" { include customer bs.orders } }
+}"#,
+        );
+        let bookshop = SourceFile::new(
+            "bookshop",
+            "bookshop.kontur",
+            r#"workspace "Bookshop" {
+    namespace "acme.bookshop"
+    !impliedRelationships false
+    model {
+        shop = softwareSystem "Shop" {
+            orders = container "Orders"
+            inventory = container "Inventory"
+        }
+    }
+    views {
+        container shop "main" {
+            include orders
+        }
+    }
+}"#,
+        );
+        let company_parsed = parse(&company).unwrap();
+        let bookshop_parsed = parse(&bookshop).unwrap();
+        let edge = SourceImport {
+            importer: company.id.clone(),
+            declaration: company_parsed.externals[0].clone(),
+            target: bookshop.id.clone(),
+        };
+        let graph = assemble(
+            company.id.clone(),
+            vec![
+                ParsedSource {
+                    source_id: company.id.clone(),
+                    workspace: company_parsed,
+                },
+                ParsedSource {
+                    source_id: bookshop.id.clone(),
+                    workspace: bookshop_parsed,
+                },
+            ],
+            vec![edge],
+        )
+        .unwrap();
+        let model = resolve_composition(&graph).expect("cross-workspace references resolve");
+        crate::compile_composed_view(&graph, &ViewKey("main".into()))
+            .expect("resolve, validate, and project composed view");
+        assert_eq!(model.main_workspace.0, "company");
+        assert_eq!(model.workspaces.len(), 2);
+        assert_eq!(
+            model.workspaces[0].workspace.elements[0].id.0,
+            "company#customer"
+        );
+        assert_eq!(
+            model.workspaces[1].workspace.elements[1].id.0,
+            "bookshop#orders"
+        );
+        assert_eq!(
+            model.workspaces[0].workspace.relationships[0].target_id.0,
+            "bookshop#orders"
+        );
+        assert_eq!(
+            model.workspaces[0].workspace.views[0].scope_id.0,
+            "bookshop#shop"
+        );
+        let view = crate::view::project_composition(&model, &ViewKey("main".into()))
+            .expect("main workspace view projects");
+        assert_eq!(
+            view.elements
+                .iter()
+                .map(|element| element.element.id.0.as_str())
+                .collect::<Vec<_>>(),
+            ["company#customer", "bookshop#orders"]
+        );
+        assert_eq!(view.boundaries.len(), 1);
+        assert_eq!(view.boundaries[0].boundary.id.0, "bookshop#shop");
+        assert_eq!(view.boundaries[0].workspace_id.0, "bookshop");
+        assert_eq!(view.relationships.len(), 2);
+        assert_eq!(view.relationships[0].relationship.id.0, "company#ordering");
+        assert_eq!(
+            view.relationships[1].relationship.id.0,
+            "company#order_status"
+        );
+        assert_eq!(view.relationships[0].workspace_id.0, "company");
+        assert_eq!(view.workspaces.len(), 2);
+        let renamed_alias_source = SourceFile::new(
+            "company",
+            "company.kontur",
+            company
+                .text
+                .replace("as bs", "as books")
+                .replace("bs.", "books."),
+        );
+        let renamed = parse(&renamed_alias_source).unwrap();
+        let renamed_composition = assemble(
+            renamed_alias_source.id.clone(),
+            vec![
+                ParsedSource {
+                    source_id: renamed_alias_source.id.clone(),
+                    workspace: renamed.clone(),
+                },
+                ParsedSource {
+                    source_id: bookshop.id.clone(),
+                    workspace: parse(&bookshop).unwrap(),
+                },
+            ],
+            vec![SourceImport {
+                importer: renamed_alias_source.id.clone(),
+                declaration: renamed.externals[0].clone(),
+                target: bookshop.id.clone(),
+            }],
+        )
+        .unwrap();
+        let renamed_model = resolve_composition(&renamed_composition).unwrap();
+        assert_eq!(
+            model.workspaces[0].workspace.elements[0].id,
+            renamed_model.workspaces[0].workspace.elements[0].id
+        );
+        assert_eq!(
+            crate::view::project_composition(&model, &ViewKey("main".into())).unwrap(),
+            view
+        );
+        assert_eq!(
+            crate::view::project_composition(&model, &ViewKey("bookshop".into())).unwrap_err()[0]
+                .code,
+            DiagnosticCode::ViewNotFound
+        );
+
+        let moved_company = SourceFile::new(
+            "company-moved",
+            "../company.kontur",
+            company
+                .text
+                .replace("bookshop.kontur", "../catalog/bookshop.kontur")
+                .replace("as bs", "as shop")
+                .replace("bs.", "shop."),
+        );
+        let moved_parsed = parse(&moved_company).unwrap();
+        let moved = assemble(
+            moved_company.id.clone(),
+            vec![
+                ParsedSource {
+                    source_id: moved_company.id.clone(),
+                    workspace: moved_parsed.clone(),
+                },
+                ParsedSource {
+                    source_id: bookshop.id.clone(),
+                    workspace: parse(&bookshop).unwrap(),
+                },
+            ],
+            vec![SourceImport {
+                importer: moved_company.id.clone(),
+                declaration: moved_parsed.externals[0].clone(),
+                target: bookshop.id.clone(),
+            }],
+        )
+        .unwrap();
+        let moved_model = resolve_composition(&moved).unwrap();
+        assert_ne!(
+            model.workspaces[0]
+                .workspace
+                .elements
+                .iter()
+                .map(|element| &element.id)
+                .collect::<Vec<_>>(),
+            moved_model.workspaces[0]
+                .workspace
+                .elements
+                .iter()
+                .map(|element| &element.id)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn composition_keeps_equal_local_ids_separate_and_rejects_duplicate_declarations() {
+        use crate::composition::{ParsedComposition, ParsedSource};
+
+        let make_unit = |source_id: &str, namespace: &str| {
+            let source = SourceFile::new(
+                source_id,
+                format!("{source_id}.kontur"),
+                format!(
+                    "workspace \"{source_id}\" {{ namespace \"{namespace}\"\n!impliedRelationships false\nmodel {{ user = person \"User\" }}\nviews {{ container user \"v\" {{ include user }} }} }}"
+                ),
+            );
+            ParsedSource {
+                source_id: source.id.clone(),
+                workspace: parse(&source).unwrap(),
+            }
+        };
+        let main = make_unit("main", "acme.main");
+        let mut other = make_unit("other", "acme.main");
+        other.workspace.namespace = None;
+        let composition = ParsedComposition {
+            entry: main.source_id.clone(),
+            units: vec![main, other],
+            imports: Vec::new(),
+        };
+        let model = resolve_composition(&composition).expect("separate namespaces are valid");
+        assert_eq!(model.workspaces[0].workspace.elements[0].id.0, "main#user");
+        assert_eq!(model.workspaces[1].workspace.elements[0].id.0, "other#user");
+        assert_eq!(model.workspaces[0].namespace.as_deref(), Some("acme.main"));
+        assert_eq!(model.workspaces[1].namespace, None);
+
+        let source = SourceFile::new(
+            "duplicate",
+            "duplicate.kontur",
+            r#"workspace "Duplicate" {
+    namespace "acme.duplicate"
+    !impliedRelationships false
+    model {
+        one = person "One"
+        one = person "Two"
+    }
+    views { container one "v" { include one } }
+}"#,
+        );
+        let duplicate = ParsedComposition {
+            entry: source.id.clone(),
+            units: vec![ParsedSource {
+                source_id: source.id.clone(),
+                workspace: parse(&source).unwrap(),
+            }],
+            imports: Vec::new(),
+        };
+        let errors = resolve_composition(&duplicate).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == DiagnosticCode::DuplicateIdentifier)
+        );
+    }
+
+    #[test]
+    fn legacy_resolver_rejects_composition_forms_instead_of_ignoring_them() {
+        let source = SourceFile::new(
+            "namespaced",
+            "namespaced.kontur",
+            r#"workspace "Named" {
+    namespace "acme.named"
+    !impliedRelationships false
+    model { user = person "User" }
+    views { container user "v" { include user } }
+}"#,
+        );
+        let parsed = parse(&source).unwrap();
+        let errors = resolve(&parsed).unwrap_err();
+        assert_eq!(errors[0].code, DiagnosticCode::UnsupportedFeature);
+        assert!(errors[0].span.is_some());
+    }
+
+    #[test]
+    fn composition_references_require_a_direct_alias_and_existing_member() {
+        use crate::composition::{ParsedSource, SourceImport, assemble};
+
+        let texts = [
+            (
+                "main",
+                r#"workspace "Main" {
+    namespace "acme.main"
+    !external "book.kontur" as b
+    !external "catalog.kontur" as direct
+    !impliedRelationships false
+    model {
+        user = person "User"
+        uses = user -> c.item "Uses"
+    }
+    views { container b.system "main" { include user } }
+}"#,
+            ),
+            (
+                "book",
+                r#"workspace "Book" {
+    namespace "acme.book"
+    !external "catalog.kontur" as c
+    !impliedRelationships false
+    model {
+        system = softwareSystem "System" {
+            app = container "App"
+        }
+        uses = system -> c.item "Uses the catalog"
+    }
+    views { container system "book" { include app } }
+}"#,
+            ),
+            (
+                "catalog",
+                r#"workspace "Catalog" {
+    namespace "acme.catalog"
+    !impliedRelationships false
+    model { item = person "Item" }
+    views { container item "catalog" {} }
+}"#,
+            ),
+        ];
+        let parsed: Vec<_> = texts
+            .iter()
+            .map(|(id, text)| {
+                let source = SourceFile::new(*id, format!("{id}.kontur"), *text);
+                ParsedSource {
+                    source_id: source.id.clone(),
+                    workspace: parse(&source).unwrap(),
+                }
+            })
+            .collect();
+        let import = |from: usize, to: usize| SourceImport {
+            importer: parsed[from].source_id.clone(),
+            declaration: parsed[from].workspace.externals[0].clone(),
+            target: parsed[to].source_id.clone(),
+        };
+        let composition = assemble(
+            parsed[0].source_id.clone(),
+            parsed.clone(),
+            vec![
+                import(0, 1),
+                import(1, 2),
+                SourceImport {
+                    importer: parsed[0].source_id.clone(),
+                    declaration: parsed[0].workspace.externals[1].clone(),
+                    target: parsed[2].source_id.clone(),
+                },
+            ],
+        )
+        .unwrap();
+        let errors = resolve_composition(&composition).unwrap_err();
+        assert!(errors.iter().any(|error| {
+            error.code == DiagnosticCode::UnknownReference && error.message.contains("`c`")
+        }));
+
+        let direct_text = texts[0].1.replace("c.item", "direct.item");
+        let direct_source = SourceFile::new("main", "main.kontur", direct_text);
+        let mut direct = parsed.clone();
+        direct[0].workspace = parse(&direct_source).unwrap();
+        let composition = assemble(
+            direct[0].source_id.clone(),
+            direct.clone(),
+            vec![
+                SourceImport {
+                    importer: direct[0].source_id.clone(),
+                    declaration: direct[0].workspace.externals[0].clone(),
+                    target: direct[1].source_id.clone(),
+                },
+                SourceImport {
+                    importer: direct[0].source_id.clone(),
+                    declaration: direct[0].workspace.externals[1].clone(),
+                    target: direct[2].source_id.clone(),
+                },
+                import(1, 2),
+            ],
+        )
+        .unwrap();
+        let resolved = resolve_composition(&composition).unwrap();
+        assert_eq!(resolved.workspaces.len(), 3);
+        assert_eq!(
+            resolved.workspaces[0].workspace.relationships[0]
+                .target_id
+                .0,
+            "catalog#item"
+        );
+        assert_eq!(
+            resolved.workspaces[0].workspace.relationships[0].target_id,
+            resolved.workspaces[1].workspace.relationships[0].target_id
+        );
+    }
 
     fn compile(dsl: &str) -> (SourceFile, Workspace) {
         let source = SourceFile::new("test", "test.dsl", dsl);

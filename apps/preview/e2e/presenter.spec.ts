@@ -41,6 +41,31 @@ test('shows diagnostics without inventing a diagram for an initial invalid resul
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'false');
 });
 
+test('shows external workspace provenance accessibly without extra workspace boxes', async ({ page }) => {
+  await openPresenter(page);
+  const legacy = exampleResult();
+  const composed = {
+    schemaVersion: 3 as const,
+    status: 'ok' as const,
+    mainWorkspaceId: 'company',
+    workspaces: [{ id: 'company', name: 'Company' }, { id: 'bookshop', name: 'Bookshop' }],
+    view: {
+      ...legacy.view,
+      elements: legacy.view.elements.map((element, index) => ({
+        ...element,
+        workspaceId: index === 1 ? 'bookshop' : 'company',
+      })),
+      boundaries: legacy.view.boundaries.map((boundary) => ({ ...boundary, workspaceId: 'company' })),
+      relationships: legacy.view.relationships.map((relationship) => ({ ...relationship, workspaceId: 'company' })),
+    },
+  } as Extract<PreviewResult, { status: 'ok' }>;
+  await apply(page, 1, composed);
+
+  await expect(page.locator('#diagram svg g.cluster')).toHaveCount(legacy.view.boundaries.length);
+  await expect(page.getByRole('button', { name: /in workspace Bookshop/ })).toHaveCount(1);
+  await expect(page.locator('#diagram')).toContainText('Workspace: Bookshop');
+});
+
 test('marks pending updates, retains last valid output on core and transport errors, and recovers', async ({ page }) => {
   await openPresenter(page);
   await apply(page, 1, exampleResult());

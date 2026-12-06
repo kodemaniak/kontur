@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Frame } from 'playwright-core';
@@ -48,7 +48,6 @@ export async function run(): Promise<void> {
 
     await vscode.commands.executeCommand('kontur.openPreview');
     assert.equal(webviewTabs().length, 1, 'reopening the bound document must reuse its preview');
-
     const unrelated = await vscode.workspace.openTextDocument(vscode.Uri.file(unrelatedPath));
     await vscode.window.showTextDocument(unrelated, vscode.ViewColumn.One);
     assert.equal(webviewTabs().length, 1, 'editor focus alone must not retarget or close the preview');
@@ -75,6 +74,8 @@ export async function run(): Promise<void> {
     assert.ok(debugPort, 'expected the VS Code smoke harness to provide its local debug port');
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
     cdp = await connectToWebview(browser, second.uri.toString());
+    await waitForBrowser(cdp, 'document.querySelector("#build-stamp")?.textContent ?? ""',
+      (value) => /built .* · [0-9a-f]{7,}/.test(String(value)), 'the preview should display its build time and commit');
     await waitForBrowser(cdp, 'document.querySelector("#diagram svg")?.dataset.elementCount ?? null',
       (value) => value !== null, 'the bundled Rust service should render the example diagram');
 
@@ -193,10 +194,140 @@ export async function run(): Promise<void> {
     const servicePid = await waitForServiceProcess();
     await vscode.window.tabGroups.close(webviewTabs());
     await waitUntil(() => !processExists(servicePid), 'the preview child should stop when its panel closes');
+
+    await exerciseExternalWorkspacePreview(workspace.uri.fsPath, directory, webviewTabs, waitForWebview);
   } finally {
     await browser?.close();
     if (webviewTabs().length > 0) await vscode.window.tabGroups.close(webviewTabs());
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function exerciseExternalWorkspacePreview(
+  repoRoot: string,
+  scratch: string,
+  webviewTabs: () => vscode.Tab[],
+  waitForWebview: () => Promise<vscode.Tab[]>,
+): Promise<void> {
+  const examples = join(repoRoot, 'examples/external-workspaces');
+  const companyRoot = join(scratch, 'company');
+  const bookshopRoot = join(scratch, 'bookshop');
+  cpSync(join(examples, 'company'), companyRoot, { recursive: true });
+  cpSync(join(examples, 'bookshop'), bookshopRoot, { recursive: true });
+  const companyFile = join(companyRoot, 'company.kontur');
+  writeFileSync(companyFile, readFileSync(join(companyRoot, 'company.dsl')));
+  const originalCompany = readFileSync(companyFile, 'utf8');
+  const bookshopFile = join(bookshopRoot, 'bookshop.dsl');
+  const originalBookshop = readFileSync(bookshopFile, 'utf8');
+  const platformFile = join(bookshopRoot, 'platform.dsl');
+  const originalPlatform = readFileSync(platformFile, 'utf8');
+  const navigationBookshop = originalBookshop
+    .replace('Accepts and tracks orders', 'Accepts 😀 and tracks orders')
+    .replace(/\n/g, '\r\n');
+  writeFileSync(bookshopFile, navigationBookshop);
+
+  const base = vscode.workspace.workspaceFolders?.length ?? 0;
+  assert.ok(vscode.workspace.updateWorkspaceFolders(
+    base, 0,
+    { uri: vscode.Uri.file(companyRoot), name: 'Company fixture' },
+    { uri: vscode.Uri.file(bookshopRoot), name: 'Bookshop fixture' },
+  ));
+  await waitUntil(() => (vscode.workspace.workspaceFolders?.length ?? 0) === base + 2, 'trusted sibling workspace roots');
+  await delay(50);
+  try {
+    const company = await vscode.workspace.openTextDocument(vscode.Uri.file(companyFile));
+    await vscode.window.showTextDocument(company, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('kontur.openPreview');
+    assert.equal((await waitForWebview()).length, 1);
+    await vscode.commands.executeCommand('workbench.action.focusRightGroup');
+    const companyTabs = vscode.window.tabGroups.all.flatMap(({ tabs }) => tabs)
+      .filter(({ input }) => input instanceof vscode.TabInputText && input.uri.fsPath === companyFile);
+    assert.equal(companyTabs.length, 1);
+    await vscode.window.tabGroups.close(companyTabs);
+    assert.equal(webviewTabs().length, 1, 'closing the entry editor must not close its preview');
+
+    const debugPort = process.env.KONTUR_VSCODE_DEBUG_PORT!;
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
+    try {
+      let cdp = await connectToWebview(browser, company.uri.toString());
+      await waitForBrowser(cdp, 'document.querySelector("#diagram svg")?.dataset.elementCount ?? null',
+        (value) => value !== null, 'the composed Company/Bookshop preview');
+      await cdp.evaluate(`(() => [...document.querySelectorAll('#diagram [data-element-id]')]
+        .find(node => node.getAttribute('aria-label')?.includes('Orders'))?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))()`);
+      await waitUntil(() => vscode.window.activeTextEditor?.document.uri.fsPath === bookshopFile,
+        'cross-file navigation to the Bookshop declaration');
+      let editor = vscode.window.activeTextEditor!;
+      const ordersStart = navigationBookshop.indexOf('orders = container "Orders"');
+      const ordersEnd = navigationBookshop.indexOf('\r\n', ordersStart);
+      assert.deepEqual(editor.selection, new vscode.Selection(
+        editor.document.positionAt(ordersStart), editor.document.positionAt(ordersEnd),
+      ), 'external Unicode/CRLF locations must select the exact declaration');
+
+      const oldName = 'orders = container "Orders"';
+      const newName = 'orders = container "Unsaved Orders"';
+      const changedBookshop = navigationBookshop.replace(oldName, newName);
+      assert.notEqual(changedBookshop, navigationBookshop);
+      await replaceDocument(editor, changedBookshop);
+      assert.equal(readFileSync(bookshopFile, 'utf8'), navigationBookshop, 'external edits must not be saved');
+      await waitForBrowser(cdp, 'document.querySelector("#diagram")?.textContent ?? ""',
+        (value) => String(value).includes('Unsaved Orders'), 'unsaved external dependency edits in the preview');
+
+      const lastValidViewBox = await readViewBox(cdp);
+      await replaceDocument(editor, 'workspace {');
+      await waitForBrowser(cdp, 'document.querySelector("#diagnostics")?.textContent ?? ""',
+        (value) => String(value).includes('syntax'), 'external dependency diagnostics');
+      assert.equal(await cdp.evaluate('document.querySelector("#status")?.dataset.stale'), 'true');
+      assert.equal(await cdp.evaluate('document.querySelector("#diagram")?.textContent.includes("Unsaved Orders")'), true);
+      assert.deepEqual(await readViewBox(cdp), lastValidViewBox, 'invalid dependency input must retain the last valid diagram and viewport');
+
+      await replaceDocument(editor, changedBookshop);
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'false', 'preview recovery after correcting the external dependency');
+      const viewport = await readViewBox(cdp);
+
+      await replaceDocument(editor, navigationBookshop);
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'false', 'preview recovery after restoring the external buffer');
+
+      const diskPlatform = originalPlatform.replace('Platform Orders', 'Disk Platform Orders');
+      writeFileSync(platformFile, diskPlatform);
+      await waitForBrowser(cdp, 'document.querySelector("#diagram")?.textContent ?? ""',
+        (value) => String(value).includes('Disk Platform Orders'), 'a closed dependency disk change to reach the preview');
+      writeFileSync(platformFile, originalPlatform);
+      await waitForBrowser(cdp, 'document.querySelector("#diagram")?.textContent ?? ""',
+        (value) => String(value).includes('Platform Orders') && !String(value).includes('Disk Platform Orders'),
+        'the dependency disk change to be reflected after restoring its source');
+
+      rmSync(bookshopFile);
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'true', 'missing external dependency diagnostics');
+      writeFileSync(bookshopFile, navigationBookshop);
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'false', 'preview recovery after recreating a missing dependency without editing the entry');
+      assert.deepEqual(await readViewBox(cdp), viewport, 'dependency recovery must preserve viewport state');
+      assert.equal(readFileSync(bookshopFile, 'utf8'), navigationBookshop, 'the preview must leave external files untouched');
+
+      const companyEditor = await vscode.window.showTextDocument(
+        await vscode.workspace.openTextDocument(vscode.Uri.file(companyFile)), vscode.ViewColumn.One,
+      );
+      const missingNestedPath = join(bookshopRoot, 'new', 'nested', 'platform.dsl');
+      const missingNestedImport = originalCompany.replace(
+        '"../bookshop/platform.dsl"', '"../bookshop/new/nested/platform.dsl"',
+      );
+      await replaceDocument(companyEditor, missingNestedImport);
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'true', 'a missing dependency below an absent parent directory');
+      mkdirSync(join(bookshopRoot, 'new', 'nested'), { recursive: true });
+      writeFileSync(missingNestedPath, readFileSync(join(examples, 'bookshop/platform.dsl')));
+      await waitForBrowser(cdp, 'document.querySelector("#diagram")?.textContent ?? ""',
+        (value) => String(value).includes('Platform Orders'), 'creating missing dependency ancestors to recover without entry edits');
+      await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+        (value) => value === 'false', 'preview recovery after creating missing dependency ancestors');
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    vscode.workspace.updateWorkspaceFolders(base, 2);
   }
 }
 

@@ -8,6 +8,7 @@ pub enum DiagnosticCode {
     UnknownReference,
     Semantic,
     ViewNotFound,
+    Composition,
     Host,
     Transport,
 }
@@ -21,6 +22,7 @@ impl DiagnosticCode {
             Self::UnknownReference => "unknown-reference",
             Self::Semantic => "semantic",
             Self::ViewNotFound => "view-not-found",
+            Self::Composition => "composition",
             Self::Host => "host",
             Self::Transport => "transport",
         }

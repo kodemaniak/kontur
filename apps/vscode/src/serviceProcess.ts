@@ -1,15 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { parsePreviewResponse, type PreviewServiceResponse } from '../../preview/src/serviceContract';
 
-const MAX_FRAME_BYTES = 5 * 1024 * 1024;
+const MAX_FRAME_BYTES = 128 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 
 export type PreviewRequest = {
-  schemaVersion: 1;
+  schemaVersion: 2;
   revision: number;
-  documentUri: string;
-  text: string;
+  entryUri: string;
+  documents: { documentUri: string; text: string }[];
+  allowedRoots: string[];
 };
 
 export type PreviewServiceOptions = { responseTimeoutMs?: number };
@@ -42,15 +43,24 @@ export class PreviewService {
     if (this.disposed) return Promise.reject(new Error('Preview service is disposed.'));
     if (this.failure) return Promise.reject(this.failure);
     if (this.pending) return Promise.reject(new Error('Preview service already has a request in flight.'));
-    if (request.schemaVersion !== 1 || !Number.isSafeInteger(request.revision) || request.revision < 1
-      || typeof request.documentUri !== 'string' || request.documentUri.length === 0
-      || typeof request.text !== 'string') {
+    if (request.schemaVersion !== 2 || !Number.isSafeInteger(request.revision) || request.revision < 1
+      || typeof request.entryUri !== 'string' || request.entryUri.length === 0 || request.entryUri.length > 16 * 1024
+      || !Array.isArray(request.documents) || !Array.isArray(request.allowedRoots)) {
       return Promise.reject(new Error('Invalid preview service request.'));
+    }
+    if (request.documents.length > 128 || request.allowedRoots.length > 128
+      || request.allowedRoots.some((uri) => typeof uri !== 'string' || uri.length > 16 * 1024)
+      || request.documents.some((document) => typeof document?.documentUri !== 'string'
+        || document.documentUri.length === 0 || document.documentUri.length > 16 * 1024
+        || typeof document.text !== 'string' || Buffer.byteLength(document.text, 'utf8') > 5 * 1024 * 1024)
+      || new Set(request.documents.map(({ documentUri }) => documentUri)).size !== request.documents.length
+      || request.documents.reduce((sum, document) => sum + Buffer.byteLength(document.text, 'utf8'), 0) > 20 * 1024 * 1024) {
+      return Promise.reject(new Error('Preview service request exceeds a document or URI limit.'));
     }
 
     const frame = Buffer.from(`${JSON.stringify(request)}\n`, 'utf8');
     if (frame.byteLength > MAX_FRAME_BYTES) {
-      return Promise.reject(new Error('Preview service request exceeds the 5 MiB frame limit.'));
+      return Promise.reject(new Error('Preview service request exceeds the 128 MiB frame limit.'));
     }
 
     let child: ChildProcessWithoutNullStreams;
@@ -99,26 +109,28 @@ export class PreviewService {
     });
     child.stdin.on('error', (error) => this.fail(new Error(`Preview service input failed: ${error.message}`)));
     child.on('error', (error) => this.fail(new Error(`Could not start preview service: ${error.message}`)));
-    child.on('exit', (code, signal) => {
-      if (!this.disposed) this.fail(new Error(`Preview service exited unexpectedly (${signal ?? code ?? 'unknown'}).`), false);
+    child.on('close', (code, signal) => {
+      const detail = this.stderr.trim();
+      const suffix = detail ? `: ${detail.slice(-4_096)}` : '';
+      if (!this.disposed) this.fail(new Error(`Preview service exited unexpectedly (${signal ?? code ?? 'unknown'})${suffix}.`), false);
     });
     return child;
   }
 
   private receive(chunk: Buffer): void {
     if (this.stdout.byteLength + chunk.byteLength > MAX_FRAME_BYTES) {
-      this.fail(new Error('Preview service response exceeds the 5 MiB frame limit.'));
+      this.fail(new Error('Preview service response exceeds the 128 MiB frame limit.'));
       return;
     }
     this.stdout = Buffer.concat([this.stdout, chunk]);
     for (;;) {
       const newline = this.stdout.indexOf(0x0a);
       if (newline < 0) {
-        if (this.stdout.byteLength > MAX_FRAME_BYTES) this.fail(new Error('Preview service response exceeds the 5 MiB frame limit.'));
+        if (this.stdout.byteLength > MAX_FRAME_BYTES) this.fail(new Error('Preview service response exceeds the 128 MiB frame limit.'));
         return;
       }
       if (newline + 1 > MAX_FRAME_BYTES) {
-        this.fail(new Error('Preview service response exceeds the 5 MiB frame limit.'));
+        this.fail(new Error('Preview service response exceeds the 128 MiB frame limit.'));
         return;
       }
       const frame = this.stdout.subarray(0, newline);
@@ -129,9 +141,9 @@ export class PreviewService {
         return;
       }
       try {
-        const response = parsePreviewResponse(frame.toString('utf8'), {
+        const response = parsePreviewResponse(new TextDecoder('utf-8', { fatal: true }).decode(frame), {
           revision: pending.request.revision,
-          documentUri: pending.request.documentUri,
+          entryUri: pending.request.entryUri,
         });
         this.pending = undefined;
         clearTimeout(pending.timer);

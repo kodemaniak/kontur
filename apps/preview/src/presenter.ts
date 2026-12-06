@@ -275,8 +275,8 @@ export function mountPreview(
     }
 
     try {
-      const provenance = result.schemaVersion === 3
-        ? { mainWorkspaceId: result.mainWorkspaceId, workspaces: result.workspaces }
+      const provenance = result.schemaVersion === 4
+        ? { mainWorkspaceId: result.mainWorkspaceId, imports: result.imports }
         : undefined;
       const rendered = await render(`kontur-preview-${++mermaidId}`, buildMermaidDefinition(result.view, provenance));
       if (disposed || ticket !== renderVersion || revision !== latestRevision) return;
@@ -298,6 +298,7 @@ export function mountPreview(
       imported.setAttribute('preserveAspectRatio', 'xMidYMid meet');
       imported.dataset.elementCount = String(result.view.elements.length);
       imported.dataset.relationshipCount = String(result.view.relationships.length);
+      styleAliasBadges(imported);
       associateDiagramElements(imported, result.view, provenance);
       imported.setAttribute('viewBox', `${nextView.x} ${nextView.y} ${nextView.width} ${nextView.height}`);
       diagram.replaceChildren(imported);
@@ -430,14 +431,19 @@ export function mountPreview(
 function associateDiagramElements(
   svg: SVGSVGElement,
   view: Extract<PreviewResult, { status: 'ok' }>['view'],
-  provenance?: { mainWorkspaceId: string; workspaces: { id: string; name: string }[] },
+  provenance?: { mainWorkspaceId: string; imports: { workspaceId: string; alias: string }[] },
 ): void {
-  const workspaceNames = new Map(provenance?.workspaces.map(({ id, name }) => [id, name]));
+  const workspaceAliases = new Map<string, string[]>();
+  for (const { workspaceId, alias } of provenance?.imports ?? []) {
+    const aliases = workspaceAliases.get(workspaceId);
+    if (aliases) aliases.push(alias);
+    else workspaceAliases.set(workspaceId, [alias]);
+  }
   const workspaceHint = (item: { id: string; workspaceId?: string }) => {
-    const name = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
-      ? workspaceNames.get(item.workspaceId)
+    const aliases = item.workspaceId && item.workspaceId !== provenance?.mainWorkspaceId
+      ? workspaceAliases.get(item.workspaceId)
       : undefined;
-    return name ? ` in workspace ${name}` : '';
+    return aliases?.length ? ` (imported as ${aliases.join(', ')})` : '';
   };
   const nodes = [...svg.querySelectorAll<SVGGElement>('g.node[id]')];
   for (const [index, element] of view.elements.entries()) {
@@ -458,5 +464,11 @@ function associateDiagramElements(
     group.setAttribute('tabindex', '0');
     group.setAttribute('aria-label', `Software system: ${boundary.name}${workspaceHint(boundary)}`);
     group.setAttribute('aria-pressed', 'false');
+  }
+}
+
+function styleAliasBadges(svg: SVGSVGElement): void {
+  for (const badge of svg.querySelectorAll<HTMLSpanElement>('.kontur-external-workspace-badge')) {
+    badge.style.cssText = 'background:#e8eef8;border:1px solid #bac7d9;border-radius:4px;padding:1px 4px;color:#43536b;font-size:0.8em';
   }
 }

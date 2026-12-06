@@ -1,3 +1,4 @@
+use kontur_core::composition::ParsedComposition;
 use kontur_core::diagnostic::{Diagnostic, Severity};
 use kontur_core::model::{
     Element, ElementKind, LayoutDirection, Relationship, ResolvedComposedView, ResolvedView,
@@ -74,6 +75,8 @@ pub struct ComposedResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<Vec<ComposedWorkspaceDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub imports: Option<Vec<ComposedImportDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<ComposedViewDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Vec<DiagnosticDto>>,
@@ -84,6 +87,13 @@ pub struct ComposedResult {
 pub struct ComposedWorkspaceDto {
     pub id: String,
     pub name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposedImportDto {
+    pub workspace_id: String,
+    pub alias: String,
 }
 
 #[derive(Serialize)]
@@ -264,9 +274,19 @@ impl PreviewResult {
 }
 
 impl ComposedResult {
-    pub fn success(view: &ResolvedComposedView, sources: &SourceCollection) -> Self {
+    pub fn success(
+        view: &ResolvedComposedView,
+        composition: &ParsedComposition,
+        sources: &SourceCollection,
+    ) -> Self {
+        let mut imports = composition
+            .imports
+            .iter()
+            .filter(|import| import.importer == composition.entry)
+            .collect::<Vec<_>>();
+        imports.sort_by_key(|import| import.declaration.span.start);
         Self {
-            schema_version: 3,
+            schema_version: 4,
             status: "ok",
             main_workspace_id: Some(view.main_workspace.0.clone()),
             workspaces: Some(
@@ -275,6 +295,15 @@ impl ComposedResult {
                     .map(|workspace| ComposedWorkspaceDto {
                         id: workspace.id.0.clone(),
                         name: workspace.name.clone(),
+                    })
+                    .collect(),
+            ),
+            imports: Some(
+                imports
+                    .into_iter()
+                    .map(|import| ComposedImportDto {
+                        workspace_id: import.target.0.clone(),
+                        alias: import.declaration.alias.value.clone(),
                     })
                     .collect(),
             ),
@@ -323,10 +352,11 @@ impl ComposedResult {
 
     pub fn failure(diagnostics: &[Diagnostic], sources: &SourceCollection) -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             status: "error",
             main_workspace_id: None,
             workspaces: None,
+            imports: None,
             view: None,
             diagnostics: Some(
                 diagnostics

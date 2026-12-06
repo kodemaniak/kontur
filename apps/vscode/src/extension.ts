@@ -5,6 +5,8 @@ import { PreviewService } from './serviceProcess';
 import { findSourceElementId, parseNavigationRequest, sourceRange, type SourceMappingDocument, type SourceRange } from './sourceMapping';
 import type { ResolvedViewDto } from '../../preview/src/contract';
 
+declare const __BUILD_STAMP__: string;
+
 const PREVIEW_VIEW_TYPE = 'kontur.preview';
 const PREVIEW_COMMAND = 'kontur.openPreview';
 
@@ -197,6 +199,7 @@ function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, document
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="kontur-document-uri" content="${escapeHtmlAttribute(documentUri)}">
+  <meta name="kontur-build-stamp" content="${escapeHtmlAttribute(__BUILD_STAMP__)}">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src ${webview.cspSource};">
   <link rel="stylesheet" href="${style}">
   <title>Kontur Preview</title>

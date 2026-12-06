@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const mode = process.env.KONTUR_TEST_MODE || 'echo';
 if (process.env.KONTUR_TEST_PID_FILE) fs.appendFileSync(process.env.KONTUR_TEST_PID_FILE, String(process.pid) + '\n');
 if (mode === 'stderr') process.stderr.write('x'.repeat(100000));
-if (mode === 'crash') process.exit(42);
+if (mode === 'crash') { process.stderr.write('mock service failure'); process.exit(42); }
 process.stdin.setEncoding('utf8');
 let input = '';
 process.stdin.on('data', (chunk) => {
@@ -160,7 +160,7 @@ describe('preview service child process', () => {
     const fake = fakeCli('crash');
     const crashed = new PreviewService(fake.executable);
     try {
-      await assert.rejects(crashed.request(validRequest(1)), /exited|closed unexpectedly|terminated/i);
+      await assert.rejects(crashed.request(validRequest(1)), /exited unexpectedly \(42\): mock service failure/i);
     } finally {
       await crashed.dispose();
       rmSync(fake.directory, { recursive: true, force: true });

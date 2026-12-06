@@ -75,6 +75,8 @@ export async function run(): Promise<void> {
     assert.ok(debugPort, 'expected the VS Code smoke harness to provide its local debug port');
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
     cdp = await connectToWebview(browser, second.uri.toString());
+    await waitForBrowser(cdp, 'document.querySelector("#build-stamp")?.textContent ?? ""',
+      (value) => /built .* · [0-9a-f]{7,}/.test(String(value)), 'the preview should display its build time and commit');
     await waitForBrowser(cdp, 'document.querySelector("#diagram svg")?.dataset.elementCount ?? null',
       (value) => value !== null, 'the bundled Rust service should render the example diagram');
 

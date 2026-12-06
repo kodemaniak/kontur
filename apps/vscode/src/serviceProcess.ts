@@ -99,8 +99,10 @@ export class PreviewService {
     });
     child.stdin.on('error', (error) => this.fail(new Error(`Preview service input failed: ${error.message}`)));
     child.on('error', (error) => this.fail(new Error(`Could not start preview service: ${error.message}`)));
-    child.on('exit', (code, signal) => {
-      if (!this.disposed) this.fail(new Error(`Preview service exited unexpectedly (${signal ?? code ?? 'unknown'}).`), false);
+    child.on('close', (code, signal) => {
+      const detail = this.stderr.trim();
+      const suffix = detail ? `: ${detail.slice(-4_096)}` : '';
+      if (!this.disposed) this.fail(new Error(`Preview service exited unexpectedly (${signal ?? code ?? 'unknown'})${suffix}.`), false);
     });
     return child;
   }

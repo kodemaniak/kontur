@@ -57,7 +57,7 @@ export function mountPreview(
 ): PreviewPresenter {
   root.innerHTML = `
     <header>
-      <div class="brand"><strong>kontur</strong><span>local architecture preview</span></div>
+      <div class="brand"><strong>kontur</strong><span>local architecture preview</span><span id="build-stamp"></span></div>
       <div class="actions">
         <button id="reload" type="button">Reload</button>
         <span class="divider" aria-hidden="true"></span>
@@ -75,6 +75,7 @@ export function mountPreview(
       <aside id="diagnostics" aria-label="Diagnostics" aria-live="polite"></aside>
     </main>
   `;
+  root.querySelector<HTMLElement>('#build-stamp')!.textContent = document.querySelector<HTMLMetaElement>('meta[name="kontur-build-stamp"]')?.content ?? '';
 
   const controller = new AbortController();
   const { signal } = controller;

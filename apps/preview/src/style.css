@@ -6,6 +6,7 @@ header { height: 56px; display: flex; align-items: center; justify-content: spac
 .brand { display: flex; align-items: baseline; gap: 12px; }
 .brand strong { font-size: 17px; letter-spacing: .02em; }
 .brand span, .canvas-toolbar span:last-child { color: #667085; font-size: 12px; }
+#build-stamp { font-family: monospace; }
 .actions { display: flex; align-items: center; gap: 7px; }
 .actions button { min-width: 34px; min-height: 32px; border: 1px solid #cbd3e0; border-radius: 5px; background: white; cursor: pointer; }
 .actions button:hover { background: #f0f4fa; }
@@ -32,7 +33,7 @@ main { display: flex; flex-direction: column; height: calc(100% - 56px); padding
 #diagnostics li code { margin-right: 8px; color: #8a3c23; }
 @media (max-width: 600px) {
   header { padding: 0 10px; }
-  .brand span { display: none; }
+  .brand span:first-of-type { display: none; }
   main { padding: 8px; }
   .canvas-toolbar span:last-child { font-size: 10px; }
 }

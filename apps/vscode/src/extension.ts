@@ -5,7 +5,15 @@ import { PreviewSession, type PreviewSessionMessage } from './previewSession';
 import { isSupportedHost } from './platform';
 import { PreviewService } from './serviceProcess';
 import { findSourceElementId, parseNavigationRequest, sourceRange, type SourceMappingDocument } from './sourceMapping';
-import type { LocationDto, ResolvedViewDto } from '../../preview/src/contract';
+import {
+  claimEvidenceTargetId,
+  definitionTargetId,
+  definitionReferenceTargetId,
+  relationshipEvidenceTargetId,
+  type ExpandedPreviewResult,
+  type LocationDto,
+  type ResolvedViewDto,
+} from '../../preview/src/contract';
 import type { PreviewServiceResponse } from '../../preview/src/serviceContract';
 
 declare const __BUILD_STAMP__: string;
@@ -26,7 +34,7 @@ type ActiveSession = {
   navigatingUri?: string;
   sourceMap?: {
     revision: number;
-    view: ResolvedViewDto;
+    view?: ResolvedViewDto;
     targets: Map<string, { location: LocationDto; uri: string; snapshot?: string }>;
   };
   latestSelection?: EditorSelectionMessage;
@@ -121,8 +129,11 @@ async function openPreview(context: vscode.ExtensionContext): Promise<void> {
         current.sourceMap = undefined;
         current.latestSelection = undefined;
       } else if (message.type === 'result') {
-        if (message.result.status === 'ok') {
+        if (message.result.status === 'ok' && 'view' in message.result) {
           current.sourceMap = createSourceMap(message.revision, message.result.view, message, document);
+          current.lastValidDependencies = message.dependencies;
+        } else if (message.result.schemaVersion === 5 && message.result.status === 'ok') {
+          current.sourceMap = createArchitectureSourceMap(message.revision, message.result, message, document);
           current.lastValidDependencies = message.dependencies;
         }
         else current.sourceMap = undefined;
@@ -132,7 +143,7 @@ async function openPreview(context: vscode.ExtensionContext): Promise<void> {
         current.latestSelection = undefined;
       }
       if (current.ready) void panel.webview.postMessage(toWebviewMessage(message));
-      if (message.type === 'result' && message.result.status === 'ok') {
+      if (message.type === 'result' && message.result.status === 'ok' && 'view' in message.result) {
         const editor = vscode.window.activeTextEditor ?? boundEditor(current);
         if (editor) postEditorSelection(current, editor.document, editor.selection.active);
       }
@@ -157,6 +168,11 @@ async function openPreview(context: vscode.ExtensionContext): Promise<void> {
       if (current.latestSelection && current.sourceMap?.revision === current.latestSelection.revision) {
         void panel.webview.postMessage(current.latestSelection);
       }
+      return;
+    }
+    const selection = parseViewSelectionMessage(message);
+    if (selection) {
+      current.session.selectView(selection);
       return;
     }
     const sourceMap = current.sourceMap;
@@ -299,6 +315,97 @@ function createSourceMap(
   return { revision, view, targets };
 }
 
+function createArchitectureSourceMap(
+  revision: number,
+  result: Extract<ExpandedPreviewResult, { status: 'ok' }>,
+  response: Extract<PreviewSessionMessage, { type: 'result' }>,
+  document: vscode.TextDocument,
+): NonNullable<ActiveSession['sourceMap']> {
+  const uriByPath = new Map<string, string>();
+  for (const dependency of response.dependencies) if (dependency.state === 'loaded') {
+    uriByPath.set(canonicalPath(vscode.Uri.parse(dependency.documentUri).fsPath), dependency.documentUri);
+  }
+  const snapshotByPath = new Map(response.documents.map(({ documentUri, text }) => [canonicalPath(vscode.Uri.parse(documentUri).fsPath), text]));
+  const openDocuments = [...vscode.workspace.textDocuments, document];
+  const targets = new Map<string, { location: LocationDto; uri: string; snapshot?: string }>();
+  const add = (id: string, location: LocationDto | null) => {
+    if (!location) return;
+    const path = canonicalPath(location.file);
+    const uri = uriByPath.get(path);
+    if (!uri) return;
+    const snapshot = snapshotByPath.get(path);
+    if (snapshot !== undefined && openDocuments.find((source) => canonicalPath(source.uri.fsPath) === path)?.getText() !== snapshot) return;
+    targets.set(id, { location, uri, snapshot });
+  };
+  for (const element of result.projection.elements) {
+    add(element.id, element.source);
+    add(definitionTargetId(element.id), element.definitionSource);
+    add(definitionReferenceTargetId(element.id), element.definitionReference);
+  }
+  for (const boundary of result.projection.boundaries) add(boundary.id, boundary.assertionSource ?? boundary.source);
+  for (const group of result.projection.correlationGroups) {
+    add(group.id, group.assertionSource);
+    for (const member of group.members) add(member.id, member.source);
+  }
+  for (const [relationshipIndex, relationship] of result.projection.relationships.entries()) {
+    relationship.evidence.forEach((location, evidenceIndex) => add(
+      relationshipEvidenceTargetId(relationshipIndex, evidenceIndex), location,
+    ));
+  }
+  for (const claim of result.claims.correlations) {
+    const addEvidence = (field: string, evidence: { sourceId: string; location: LocationDto }[], variantIndex: number) => {
+      evidence.forEach((entry, evidenceIndex) => add(
+        claimEvidenceTargetId(claim.id, field, variantIndex, evidenceIndex), entry.location,
+      ));
+    };
+    for (const field of ['name', 'description'] as const) claim[field].variants.forEach((variant, variantIndex) =>
+      addEvidence(field, variant.evidence, variantIndex));
+    claim.responsibilities.forEach((responsibility, index) => addEvidence(
+      `responsibility-${index}`, responsibility.evidence, 0,
+    ));
+    for (const field of ['stages', 'tags'] as const) claim[field].forEach((entry, index) =>
+      entry.evidence.forEach((location, evidenceIndex) => add(
+        claimEvidenceTargetId(claim.id, `${field}-${index}`, 0, evidenceIndex), location,
+      )));
+  }
+  return { revision, targets };
+}
+
+function findArchitectureSourceId(
+  targets: ReadonlyMap<string, { location: LocationDto; uri: string }>,
+  position: vscode.Position,
+  document: SourceMappingDocument,
+): string | null {
+  let best: { id: string; length: number } | undefined;
+  for (const [id, target] of targets) {
+    if (target.uri !== document.documentUri) continue;
+    const range = sourceRange(target.location, document);
+    if (!range || position.isBefore(new vscode.Position(range.start.line, range.start.character))
+      || !position.isBefore(new vscode.Position(range.end.line, range.end.character))) continue;
+    const length = document.offsetAt(range.end) - document.offsetAt(range.start);
+    if (!best || length < best.length) best = { id, length };
+  }
+  return best?.id ?? null;
+}
+
+function parseViewSelectionMessage(value: unknown): { viewKey: string; parameters: Record<string, string> } | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return;
+  const message = value as Record<string, unknown>;
+  if (Object.keys(message).length !== 2 || message.type !== 'select-view' || typeof message.selection !== 'object' || message.selection === null || Array.isArray(message.selection)) return;
+  const selection = message.selection as Record<string, unknown>;
+  const selectionPrototype = Object.getPrototypeOf(selection);
+  if (selectionPrototype !== Object.prototype && selectionPrototype !== null) return;
+  if (Object.keys(selection).length !== 2 || typeof selection.viewKey !== 'string' || !selection.viewKey
+    || typeof selection.parameters !== 'object' || selection.parameters === null || Array.isArray(selection.parameters)) return;
+  const parameters = selection.parameters as Record<string, unknown>;
+  const parametersPrototype = Object.getPrototypeOf(parameters);
+  if (parametersPrototype !== Object.prototype && parametersPrototype !== null) return;
+  if (Object.entries(parameters).some(([key, parameter]) => !['environment', 'stage'].includes(key) || typeof parameter !== 'string')) return;
+  return { viewKey: selection.viewKey, parameters: parameters as Record<string, string> };
+}
+
 function boundEditor(session: ActiveSession): vscode.TextEditor | undefined {
   return vscode.window.visibleTextEditors.find(
     (editor) => editor.document.uri.toString() === session.document.uri.toString(),
@@ -313,7 +420,9 @@ function postEditorSelection(
   const sourceMap = session.sourceMap;
   if (!sourceMap) return;
   const id = position
-    ? findSourceElementId(sourceMap.view, position, sourceDocument(document)) ?? null
+    ? sourceMap.view
+      ? findSourceElementId(sourceMap.view, position, sourceDocument(document)) ?? null
+      : findArchitectureSourceId(sourceMap.targets, position, sourceDocument(document))
     : null;
   const message: EditorSelectionMessage = { type: 'editor-selection', revision: sourceMap.revision, id };
   session.latestSelection = message;

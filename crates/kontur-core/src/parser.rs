@@ -53,6 +53,145 @@ pub struct ParsedView {
     pub span: SourceSpan,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParsedViewKind {
+    Landscape,
+    Containers,
+    Components,
+    Apis,
+    Ownership,
+    Deployment,
+    PlatformCapabilities,
+    TechnicalDependencies,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedArchitectureView {
+    pub kind: ParsedViewKind,
+    pub name: IdentifierRef,
+    pub scope: Option<IdentifierRef>,
+    pub environment: Option<IdentifierRef>,
+    pub stage: Option<IdentifierRef>,
+    pub includes: Vec<IdentifierRef>,
+    pub include_all: bool,
+    pub layout_direction: Option<String>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedResponsibility {
+    pub role: String,
+    pub target: IdentifierRef,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedCorrelation {
+    pub id: IdentifierRef,
+    pub members: Vec<IdentifierRef>,
+    pub description: Option<IdentifierRef>,
+    pub responsibilities: Vec<ParsedResponsibility>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedProperty {
+    pub name: String,
+    pub values: Vec<ParsedPropertyValue>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParsedPropertyValueKind {
+    String,
+    Identifier,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedPropertyValue {
+    pub value: String,
+    pub kind: ParsedPropertyValueKind,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedExpandedElement {
+    pub id: IdentifierRef,
+    pub kind: ParsedExpandedElementKind,
+    pub name: IdentifierRef,
+    pub name_is_reference: bool,
+    pub parent: Option<IdentifierRef>,
+    pub properties: Vec<ParsedProperty>,
+    pub stages: Vec<IdentifierRef>,
+    pub responsibilities: Vec<ParsedResponsibility>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParsedExpandedElementKind {
+    SoftwareSystem,
+    Organization,
+    Team,
+    Person,
+    Actor,
+    Platform,
+    Container,
+    Service,
+    Datastore,
+    Component,
+    Api,
+    BusinessProcess,
+    DeploymentEnvironment,
+    DeploymentNode,
+    InfrastructureNode,
+    ContainerInstance,
+    SoftwareSystemInstance,
+    Capability,
+    Environment,
+    Topic,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedExpandedRelationship {
+    pub id: Option<IdentifierRef>,
+    pub source: IdentifierRef,
+    pub target: IdentifierRef,
+    pub kind: ParsedExpandedRelationshipKind,
+    pub description: Option<IdentifierRef>,
+    pub properties: Vec<ParsedProperty>,
+    pub scope: Option<IdentifierRef>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParsedExpandedRelationshipKind {
+    PartOf,
+    DevelopedBy,
+    OperatedBy,
+    ProvidedBy,
+    Customer,
+    BasedOn,
+    SupportedBy,
+    Provides,
+    Consumes,
+    Publishes,
+    Subscribes,
+    DependsOn,
+    UsesCapability,
+    RunsIn,
+    Flow,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedBinding {
+    pub source: IdentifierRef,
+    pub stage: IdentifierRef,
+    pub target: IdentifierRef,
+    pub environment: IdentifierRef,
+    pub evidence: Option<IdentifierRef>,
+    pub span: SourceSpan,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedExternal {
     pub path: IdentifierRef,
@@ -68,7 +207,12 @@ pub struct ParsedWorkspace {
     pub externals: Vec<ParsedExternal>,
     pub elements: Vec<ParsedElement>,
     pub relationships: Vec<ParsedRelationship>,
+    pub correlations: Vec<ParsedCorrelation>,
+    pub expanded_elements: Vec<ParsedExpandedElement>,
+    pub expanded_relationships: Vec<ParsedExpandedRelationship>,
+    pub bindings: Vec<ParsedBinding>,
     pub views: Vec<ParsedView>,
+    pub architecture_views: Vec<ParsedArchitectureView>,
     pub implied_relationships_disabled: bool,
 }
 
@@ -95,7 +239,12 @@ pub fn parse(source: &SourceFile) -> Result<ParsedWorkspace, Vec<Diagnostic>> {
         externals: Vec::new(),
         elements: Vec::new(),
         relationships: Vec::new(),
+        correlations: Vec::new(),
+        expanded_elements: Vec::new(),
+        expanded_relationships: Vec::new(),
+        bindings: Vec::new(),
         views: Vec::new(),
+        architecture_views: Vec::new(),
         implied_relationships_disabled: false,
     };
     for pair in children {
@@ -170,9 +319,27 @@ pub fn parse(source: &SourceFile) -> Result<ParsedWorkspace, Vec<Diagnostic>> {
                     parse_model_item(source, item, None, &mut workspace);
                 }
             }
+            Rule::correlations_block => {
+                for declaration in pair.into_inner() {
+                    workspace
+                        .correlations
+                        .push(parse_correlation(source, declaration));
+                }
+            }
+            Rule::bindings_block => {
+                for binding in pair.into_inner() {
+                    workspace.bindings.push(parse_binding(source, binding));
+                }
+            }
             Rule::views_block => {
                 for view in pair.into_inner() {
-                    workspace.views.push(parse_view(source, view));
+                    match view.as_rule() {
+                        Rule::container_view => workspace.views.push(parse_view(source, view)),
+                        Rule::expanded_view => workspace
+                            .architecture_views
+                            .push(parse_expanded_view(source, view)),
+                        _ => unreachable!("view declaration rule"),
+                    }
                 }
             }
             _ => {}
@@ -186,7 +353,142 @@ pub fn parse(source: &SourceFile) -> Result<ParsedWorkspace, Vec<Diagnostic>> {
             Some(source.span(0, 0).expect("empty source span is valid")),
         )]);
     }
+    workspace
+        .expanded_elements
+        .sort_by_key(|element| element.span.start);
+    workspace
+        .expanded_relationships
+        .sort_by_key(|relationship| relationship.span.start);
     Ok(workspace)
+}
+
+fn parse_expanded_view(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedArchitectureView {
+    let mut inner = pair.clone().into_inner();
+    let kind = match inner.next().expect("view kind").as_str() {
+        "landscape" => ParsedViewKind::Landscape,
+        "containers" => ParsedViewKind::Containers,
+        "components" => ParsedViewKind::Components,
+        "apis" => ParsedViewKind::Apis,
+        "ownership" => ParsedViewKind::Ownership,
+        "deployment" => ParsedViewKind::Deployment,
+        "platformCapabilities" => ParsedViewKind::PlatformCapabilities,
+        "technicalDependencies" => ParsedViewKind::TechnicalDependencies,
+        _ => unreachable!("expanded view kind"),
+    };
+    let name = string_ref(source, inner.next().expect("view name"));
+    let mut view = ParsedArchitectureView {
+        kind,
+        name,
+        scope: None,
+        environment: None,
+        stage: None,
+        includes: Vec::new(),
+        include_all: false,
+        layout_direction: None,
+        span: source_span(source, pair.as_span().start(), pair.as_span().end()),
+    };
+    for body in inner {
+        for property in body.into_inner() {
+            let mut value = property.into_inner();
+            let item = value.next().expect("view parameter");
+            match item.as_rule() {
+                Rule::expanded_scope => {
+                    view.scope = Some(reference(source, item.into_inner().next().unwrap()));
+                }
+                Rule::expanded_environment => {
+                    view.environment = Some(reference(source, item.into_inner().next().unwrap()));
+                }
+                Rule::expanded_stage => {
+                    view.stage = Some(identifier(source, item.into_inner().next().unwrap()));
+                }
+                Rule::expanded_include => {
+                    view.include_all |= item.as_str().contains('*');
+                    view.includes
+                        .extend(item.into_inner().map(|value| reference(source, value)));
+                }
+                Rule::expanded_layout => {
+                    view.layout_direction =
+                        Some(item.into_inner().next().unwrap().as_str().to_owned());
+                }
+                _ => unreachable!("expanded view property"),
+            }
+        }
+    }
+    view
+}
+
+fn parse_correlation(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedCorrelation {
+    let mut inner = pair.clone().into_inner();
+    let id = identifier(source, inner.next().expect("correlation identifier"));
+    let mut correlation = ParsedCorrelation {
+        id,
+        members: Vec::new(),
+        description: None,
+        responsibilities: Vec::new(),
+        span: source_span(source, pair.as_span().start(), pair.as_span().end()),
+    };
+    for item in inner {
+        match item.as_rule() {
+            Rule::correlation_member => {
+                correlation.members.push(reference(
+                    source,
+                    item.into_inner().next().expect("member reference"),
+                ));
+            }
+            Rule::correlation_body => {
+                for property in item.into_inner() {
+                    let value = property
+                        .into_inner()
+                        .next()
+                        .expect("correlation property value");
+                    match value.as_rule() {
+                        Rule::correlation_description => {
+                            let text = value.into_inner().next().expect("description string");
+                            correlation.description = Some(string_ref(source, text));
+                        }
+                        Rule::correlation_responsibility => {
+                            let span =
+                                source_span(source, value.as_span().start(), value.as_span().end());
+                            let mut fields = value.into_inner();
+                            let role = fields
+                                .next()
+                                .expect("responsibility role")
+                                .as_str()
+                                .to_owned();
+                            let target =
+                                identifier(source, fields.next().expect("responsibility target"));
+                            correlation.responsibilities.push(ParsedResponsibility {
+                                role,
+                                target,
+                                span,
+                            });
+                        }
+                        _ => unreachable!("correlation property rule"),
+                    }
+                }
+            }
+            _ => unreachable!("correlation declaration rule"),
+        }
+    }
+    correlation
+}
+
+fn parse_binding(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedBinding {
+    let span = source_span(source, pair.as_span().start(), pair.as_span().end());
+    let mut inner = pair.into_inner();
+    let source_ref = reference(source, inner.next().expect("binding source"));
+    let stage = identifier(source, inner.next().expect("binding stage"));
+    let target = reference(source, inner.next().expect("binding capability"));
+    let environment = reference(source, inner.next().expect("binding environment"));
+    let evidence = inner.next().map(|value| string_ref(source, value));
+    ParsedBinding {
+        source: source_ref,
+        stage,
+        target,
+        environment,
+        evidence,
+        span,
+    }
 }
 
 fn parse_model_item(
@@ -201,6 +503,8 @@ fn parse_model_item(
                 parse_model_item(source, child, parent.clone(), workspace);
             }
         }
+        Rule::expanded_element_decl => parse_expanded_element(source, pair, parent, workspace),
+        Rule::expanded_relationship => parse_expanded_relationship(source, pair, parent, workspace),
         Rule::person_decl => {
             let mut inner = pair.clone().into_inner();
             let id = identifier(source, inner.next().expect("person identifier"));
@@ -297,6 +601,254 @@ fn parse_model_item(
         }
         _ => {}
     }
+}
+
+fn parse_expanded_element(
+    source: &SourceFile,
+    pair: Pair<'_, Rule>,
+    parent: Option<IdentifierRef>,
+    workspace: &mut ParsedWorkspace,
+) {
+    let declaration = pair
+        .into_inner()
+        .next()
+        .expect("expanded declaration variant");
+    let declaration_rule = declaration.as_rule();
+    let span = source_span(
+        source,
+        declaration.as_span().start(),
+        declaration.as_span().end(),
+    );
+    let mut inner = declaration.into_inner();
+    let (id, kind_text) = match declaration_rule {
+        Rule::expanded_assignment_element => (
+            identifier(source, inner.next().expect("expanded element identifier")),
+            inner
+                .next()
+                .expect("expanded element kind")
+                .as_str()
+                .to_owned(),
+        ),
+        Rule::expanded_type_first_element => {
+            let kind = inner
+                .next()
+                .expect("expanded element kind")
+                .as_str()
+                .to_owned();
+            let id = identifier(source, inner.next().expect("expanded element identifier"));
+            (id, kind)
+        }
+        _ => unreachable!("expanded declaration variant"),
+    };
+    let path = parent.as_ref().map_or_else(
+        || id.value.clone(),
+        |parent| format!("{}.{}", parent.value, id.value),
+    );
+    let kind = match kind_text.as_str() {
+        "softwareSystem" | "system" => ParsedExpandedElementKind::SoftwareSystem,
+        "organization" => ParsedExpandedElementKind::Organization,
+        "team" => ParsedExpandedElementKind::Team,
+        "person" => ParsedExpandedElementKind::Person,
+        "actor" => ParsedExpandedElementKind::Actor,
+        "platform" => ParsedExpandedElementKind::Platform,
+        "container" => ParsedExpandedElementKind::Container,
+        "service" => ParsedExpandedElementKind::Service,
+        "datastore" => ParsedExpandedElementKind::Datastore,
+        "component" => ParsedExpandedElementKind::Component,
+        "api" => ParsedExpandedElementKind::Api,
+        "businessProcess" => ParsedExpandedElementKind::BusinessProcess,
+        "deploymentEnvironment" => ParsedExpandedElementKind::DeploymentEnvironment,
+        "deploymentNode" => ParsedExpandedElementKind::DeploymentNode,
+        "infrastructureNode" => ParsedExpandedElementKind::InfrastructureNode,
+        "containerInstance" => ParsedExpandedElementKind::ContainerInstance,
+        "softwareSystemInstance" => ParsedExpandedElementKind::SoftwareSystemInstance,
+        "capability" => ParsedExpandedElementKind::Capability,
+        "environment" => ParsedExpandedElementKind::Environment,
+        "topic" => ParsedExpandedElementKind::Topic,
+        _ => unreachable!("expanded element kind"),
+    };
+    let name_pair = inner
+        .next()
+        .expect("expanded element name")
+        .into_inner()
+        .next()
+        .expect("expanded element name value");
+    let name_is_reference = name_pair.as_rule() != Rule::quoted_string;
+    let name = if !name_is_reference {
+        string_ref(source, name_pair)
+    } else {
+        reference(source, name_pair)
+    };
+    let mut element = ParsedExpandedElement {
+        id: id.clone(),
+        kind,
+        name,
+        name_is_reference,
+        parent: parent.clone(),
+        properties: Vec::new(),
+        stages: Vec::new(),
+        responsibilities: Vec::new(),
+        span,
+    };
+    for body in inner {
+        for item in body.into_inner().map(|item| {
+            if item.as_rule() == Rule::expanded_element_item {
+                item.into_inner().next().expect("expanded element item")
+            } else {
+                item
+            }
+        }) {
+            match item.as_rule() {
+                Rule::expanded_element_decl => parse_expanded_element(
+                    source,
+                    item,
+                    Some(IdentifierRef {
+                        value: path.clone(),
+                        span: id.span.clone(),
+                    }),
+                    workspace,
+                ),
+                Rule::expanded_relationship => parse_expanded_relationship(
+                    source,
+                    item,
+                    Some(IdentifierRef {
+                        value: path.clone(),
+                        span: id.span.clone(),
+                    }),
+                    workspace,
+                ),
+                Rule::stages_decl => element
+                    .stages
+                    .extend(item.into_inner().map(|stage| identifier(source, stage))),
+                Rule::responsibilities_block => {
+                    for responsibility in item.into_inner() {
+                        let span = source_span(
+                            source,
+                            responsibility.as_span().start(),
+                            responsibility.as_span().end(),
+                        );
+                        let mut fields = responsibility.into_inner();
+                        let role = fields
+                            .next()
+                            .expect("responsibility role")
+                            .as_str()
+                            .to_owned();
+                        let target =
+                            identifier(source, fields.next().expect("responsibility target"));
+                        element
+                            .responsibilities
+                            .push(ParsedResponsibility { role, target, span });
+                    }
+                }
+                Rule::property_stmt => element.properties.push(parse_property(source, item)),
+                _ => unreachable!("expanded element item"),
+            }
+        }
+    }
+    workspace.expanded_elements.push(element);
+}
+
+fn parse_expanded_relationship(
+    source: &SourceFile,
+    pair: Pair<'_, Rule>,
+    scope: Option<IdentifierRef>,
+    workspace: &mut ParsedWorkspace,
+) {
+    let span = source_span(source, pair.as_span().start(), pair.as_span().end());
+    let mut inner = pair.clone().into_inner().peekable();
+    let mut id = None;
+    if inner
+        .peek()
+        .is_some_and(|item| item.as_rule() == Rule::identifier)
+    {
+        id = Some(identifier(
+            source,
+            inner.next().expect("relationship identifier"),
+        ));
+    }
+    let source_ref = reference(source, inner.next().expect("relationship source"));
+    let kind = match inner.next().expect("relationship kind").as_str() {
+        "partOf" => ParsedExpandedRelationshipKind::PartOf,
+        "developedBy" => ParsedExpandedRelationshipKind::DevelopedBy,
+        "operatedBy" => ParsedExpandedRelationshipKind::OperatedBy,
+        "providedBy" => ParsedExpandedRelationshipKind::ProvidedBy,
+        "customer" => ParsedExpandedRelationshipKind::Customer,
+        "basedOn" => ParsedExpandedRelationshipKind::BasedOn,
+        "supportedBy" => ParsedExpandedRelationshipKind::SupportedBy,
+        "provides" => ParsedExpandedRelationshipKind::Provides,
+        "consumes" => ParsedExpandedRelationshipKind::Consumes,
+        "publishes" => ParsedExpandedRelationshipKind::Publishes,
+        "subscribes" => ParsedExpandedRelationshipKind::Subscribes,
+        "dependsOn" => ParsedExpandedRelationshipKind::DependsOn,
+        "usesCapability" => ParsedExpandedRelationshipKind::UsesCapability,
+        "runsIn" => ParsedExpandedRelationshipKind::RunsIn,
+        "->" => ParsedExpandedRelationshipKind::Flow,
+        _ => unreachable!("expanded relationship kind"),
+    };
+    let target = reference(source, inner.next().expect("relationship target"));
+    let mut description = None;
+    let mut properties = Vec::new();
+    for item in inner {
+        match item.as_rule() {
+            Rule::quoted_string => description = Some(string_ref(source, item)),
+            Rule::relationship_body => {
+                properties.extend(
+                    item.into_inner()
+                        .map(|property| parse_property(source, property)),
+                );
+            }
+            _ => unreachable!("expanded relationship item"),
+        }
+    }
+    workspace
+        .expanded_relationships
+        .push(ParsedExpandedRelationship {
+            id,
+            source: source_ref,
+            target,
+            kind,
+            description,
+            properties,
+            scope,
+            span,
+        });
+}
+
+fn parse_property(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedProperty {
+    let span = source_span(source, pair.as_span().start(), pair.as_span().end());
+    let mut inner = pair.into_inner();
+    let first = inner.next().expect("property name");
+    let (name, values) = if first.as_rule() == Rule::contract_property {
+        (
+            "contract".to_owned(),
+            first.into_inner().collect::<Vec<_>>(),
+        )
+    } else {
+        (first.as_str().to_owned(), inner.collect::<Vec<_>>())
+    };
+    let values = values
+        .into_iter()
+        .map(|value| {
+            let value = value.into_inner().next().expect("property value");
+            let (value, kind, span) = if value.as_rule() == Rule::quoted_string {
+                let reference = string_ref(source, value);
+                (
+                    reference.value,
+                    ParsedPropertyValueKind::String,
+                    reference.span,
+                )
+            } else {
+                let reference = reference(source, value);
+                (
+                    reference.value,
+                    ParsedPropertyValueKind::Identifier,
+                    reference.span,
+                )
+            };
+            ParsedPropertyValue { value, kind, span }
+        })
+        .collect();
+    ParsedProperty { name, values, span }
 }
 
 fn parse_view(source: &SourceFile, pair: Pair<'_, Rule>) -> ParsedView {
@@ -402,8 +954,6 @@ fn parse_error(source: &SourceFile, position: usize) -> Diagnostic {
         "systemContext",
         "systemLandscape",
         "dynamic",
-        "deployment",
-        "component",
     ]
     .iter()
     .any(|feature| line.contains(feature))
@@ -515,6 +1065,139 @@ mod tests {
     }
 
     #[test]
+    fn migration_examples_parse_as_complete_source_located_workspaces() {
+        for (name, text) in [
+            (
+                "bookshop",
+                include_str!("../../../examples/migration/bookshop.kontur"),
+            ),
+            (
+                "platform",
+                include_str!("../../../examples/migration/platform.kontur"),
+            ),
+            (
+                "company",
+                include_str!("../../../examples/migration/company.kontur"),
+            ),
+        ] {
+            let source = SourceFile::new(name, format!("{name}.kontur"), text);
+            let parsed = parse(&source).unwrap_or_else(|diagnostics| {
+                panic!("migration fixture {name} must parse completely: {diagnostics:?}")
+            });
+            assert!(
+                !parsed.elements.is_empty() || !parsed.expanded_elements.is_empty(),
+                "{name} declarations"
+            );
+            assert!(
+                !parsed.views.is_empty() || !parsed.architecture_views.is_empty(),
+                "{name} views"
+            );
+            assert!(
+                parsed
+                    .elements
+                    .iter()
+                    .all(|element| source.slice(&element.span).is_ok()),
+                "{name} element source spans"
+            );
+            assert!(
+                parsed
+                    .relationships
+                    .iter()
+                    .all(|relationship| source.slice(&relationship.span).is_ok()),
+                "{name} relationship source spans"
+            );
+            assert!(
+                parsed
+                    .expanded_elements
+                    .iter()
+                    .all(|element| source.slice(&element.span).is_ok()),
+                "{name} expanded element source spans"
+            );
+            assert!(
+                parsed
+                    .architecture_views
+                    .iter()
+                    .all(|view| source.slice(&view.span).is_ok()),
+                "{name} architecture view source spans"
+            );
+            assert!(
+                parsed.expanded_elements.iter().all(|element| {
+                    element.properties.iter().all(|property| {
+                        source.slice(&property.span).is_ok()
+                            && property
+                                .values
+                                .iter()
+                                .all(|value| source.slice(&value.span).is_ok())
+                    }) && element
+                        .stages
+                        .iter()
+                        .all(|stage| source.slice(&stage.span).is_ok())
+                        && element.responsibilities.iter().all(|claim| {
+                            source.slice(&claim.span).is_ok()
+                                && source.slice(&claim.target.span).is_ok()
+                        })
+                }),
+                "{name} expanded property source spans"
+            );
+            assert!(
+                parsed.expanded_relationships.iter().all(|relationship| {
+                    source.slice(&relationship.source.span).is_ok()
+                        && source.slice(&relationship.target.span).is_ok()
+                        && relationship.properties.iter().all(|property| {
+                            source.slice(&property.span).is_ok()
+                                && property
+                                    .values
+                                    .iter()
+                                    .all(|value| source.slice(&value.span).is_ok())
+                        })
+                }),
+                "{name} expanded relationship source spans"
+            );
+            assert!(
+                parsed.bindings.iter().all(|binding| {
+                    source.slice(&binding.source.span).is_ok()
+                        && source.slice(&binding.stage.span).is_ok()
+                        && source.slice(&binding.target.span).is_ok()
+                        && source.slice(&binding.environment.span).is_ok()
+                }),
+                "{name} binding source spans"
+            );
+            if name == "bookshop" {
+                assert_eq!(parsed.architecture_views.len(), 8);
+                assert_eq!(parsed.bindings.len(), 3);
+                let deployment = parsed
+                    .architecture_views
+                    .iter()
+                    .find(|view| view.kind == ParsedViewKind::Deployment)
+                    .unwrap();
+                assert_eq!(deployment.environment.as_ref().unwrap().value, "production");
+                assert_eq!(deployment.stage.as_ref().unwrap().value, "prod");
+                assert_eq!(deployment.scope.as_ref().unwrap().value, "shop");
+                assert!(
+                    parsed
+                        .architecture_views
+                        .iter()
+                        .any(|view| { view.kind == ParsedViewKind::Landscape && view.include_all })
+                );
+                assert!(
+                    parsed
+                        .expanded_elements
+                        .iter()
+                        .any(|element| element.kind == ParsedExpandedElementKind::DeploymentNode)
+                );
+                assert!(parsed.expanded_relationships.iter().any(
+                    |relationship| relationship.kind == ParsedExpandedRelationshipKind::RunsIn
+                ));
+            }
+            if name == "company" {
+                assert_eq!(parsed.correlations.len(), 1);
+                assert_eq!(parsed.correlations[0].members.len(), 2);
+                assert_eq!(parsed.correlations[0].members[0].value, "shop.shop");
+            }
+        }
+    }
+
+    #[test]
     fn parses_workspace_namespace_and_external_aliases_before_model() {
         let source = SourceFile::new(
             "company",
@@ -550,6 +1233,74 @@ mod tests {
         assert_eq!(parsed.relationships[0].target.value, "bs.orders");
         assert_eq!(parsed.views[0].scope.value, "bs.shop");
         assert_eq!(parsed.views[0].includes[1].value, "bs.orders");
+    }
+
+    #[test]
+    fn parses_consumer_correlation_assertions_without_resolving_members() {
+        let text = r#"workspace "Company" {
+    !impliedRelationships false
+    model { user = person "User" }
+    correlations {
+        orders = sameSystem shop.orders, billing.orders {
+            description "Shared order processing"
+            businessOwner user
+        }
+    }
+
+    views { container system "legacy" { include user } }
+}"#;
+        let source = SourceFile::new("company", "company.kontur", text);
+        let parsed = parse(&source).expect("correlation syntax is owned by the parser");
+        let [correlation] = parsed.correlations.as_slice() else {
+            panic!("expected one correlation assertion");
+        };
+        assert_eq!(correlation.id.value, "orders");
+        assert_eq!(
+            correlation
+                .members
+                .iter()
+                .map(|member| member.value.as_str())
+                .collect::<Vec<_>>(),
+            ["shop.orders", "billing.orders"]
+        );
+        assert_eq!(
+            correlation.description.as_ref().unwrap().value,
+            "Shared order processing"
+        );
+        assert_eq!(correlation.responsibilities[0].role, "businessOwner");
+        assert_eq!(
+            source.slice(&correlation.members[0].span).unwrap(),
+            "shop.orders"
+        );
+        assert_eq!(
+            source
+                .slice(&correlation.responsibilities[0].target.span)
+                .unwrap(),
+            "user"
+        );
+    }
+
+    #[test]
+    fn parses_expanded_platform_element_and_view() {
+        let source = SourceFile::new(
+            "platform",
+            "platform.kontur",
+            r#"workspace "Platform" {
+    !impliedRelationships false
+    model { core = platform "Core" { capability messaging "Messages" } }
+    views { platformCapabilities "Capabilities" { scope core stage prod autoLayout lr } }
+}"#,
+        );
+        let parsed = parse(&source).unwrap();
+        assert_eq!(parsed.expanded_elements[0].id.value, "core");
+        assert_eq!(
+            parsed.expanded_elements[0].kind,
+            ParsedExpandedElementKind::Platform
+        );
+        assert_eq!(
+            parsed.architecture_views[0].kind,
+            ParsedViewKind::PlatformCapabilities
+        );
     }
 
     #[test]

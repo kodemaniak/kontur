@@ -4,7 +4,7 @@
 
 Kontur is an open-source project for C4-based software architecture as code. Its goal is to make architecture models easy to describe, validate, and explore interactively within the IDE — initially locally for an individual or team, and later across multiple Git repositories.
 
-The repository includes a local Rust DSL/model/validation pipeline, a JSON CLI, a Mermaid preview, and a Linux x64 VS Code live-preview extension. Both the native CLI and VS Code preview compose explicitly imported local workspaces; LSP and view selection remain future work.
+The repository includes a local Rust DSL/model/validation pipeline, a JSON CLI, and a Linux x64 VS Code live-preview extension. Rust owns all eight architecture projections; the VS Code preview composes explicitly imported local workspaces, supports view/parameter selection, and presents claim provenance without choosing winners. LSP remains future work.
 
 ## Vision
 
@@ -29,7 +29,7 @@ The long-term goal is a federated architecture repository: teams maintain their 
 
 ## Roadmap
 
-**Unified implementation roadmap:** [Single Core → Architecture as Context](docs/roadmap.md) tracks the shared Rust/WASM core, multi-source semantics, query API, Architecture Explorer and read-only MCP. The phase summary below remains a long-term product outline.
+**Unified implementation roadmap:** [Single Core → Architecture as Context](docs/roadmap.md) tracks the Rust core, multi-source semantics, query API, Architecture Explorer and read-only MCP. The phase summary below remains a long-term product outline.
 
 | Phase | Goal |
 | --- | --- |
@@ -40,20 +40,39 @@ The long-term goal is a federated architecture repository: teams maintain their 
 
 ## Current focus: local modeling
 
-The first milestone focuses on local workspaces for an individual or team. The native CLI and VS Code preview compose complete, namespaced local files through `!external`; the preview remains attached to one `.dsl` or `.kontur` entry and its declared container view.
+The first milestone focuses on local workspaces for an individual or team. The Rust core and VS Code preview compose complete, namespaced local files through `!external`; the preview remains attached to one `.dsl` or `.kontur` entry and its declared architecture views.
+
+## Supported DSL elements and views
+
+Kontur implements its own documented, Structurizr-inspired DSL in Rust. A workspace can declare people and actors; organizations and teams; software systems and platforms; containers, services, datastores and components; APIs and topics; business processes; and deployment environments, nodes and instances. Platform capabilities/environments and stage-specific API/system bindings are supported. Relationships cover ownership and responsibility, C4 dependencies, API provision/consumption and publishing/subscribing, flows, capability use, and deployment. Elements also support descriptive/technical metadata, tags, application stages, typed responsibilities and source evidence. `!external` composes local workspace files without merging identities; optional consumer-owned correlations explicitly relate imported software systems. Unsupported syntax is diagnosed rather than ignored.
+
+The Rust core projects these eight declared view kinds; the VS Code preview lets you choose a view and its applicable parameters:
+
+| View | Shows | Selectors |
+| --- | --- | --- |
+| `landscape` | Root systems, platforms, actors and system interactions | Layout direction |
+| `containers` | Containers/APIs, relevant participants and system boundaries | System/platform scope, explicit includes, layout direction |
+| `components` | Components, incident relationships and parent boundaries | Scope, layout direction |
+| `apis` | An API and its providers/consumers | API scope, layout direction |
+| `ownership` | Systems, APIs, processes and responsible organizations/people | Layout direction |
+| `deployment` | An environment's nodes, instances and applicable bindings | Environment, application stage, optional scope, layout direction |
+| `platformCapabilities` | Platform capabilities/environments and stage-specific bindings | Application stage, optional scope, layout direction |
+| `technicalDependencies` | Capability graph and concrete API interactions | Application stage, optional scope, layout direction |
+
+Layout directions are `lr`, `rl`, `tb` and `bt`. See the [complete supported DSL reference](docs/dsl-subset.md) and [migration examples](examples/migration/README.md) for syntax, composition/correlation rules and behavior details.
 
 Implemented in this slice:
 
-- A documented Structurizr DSL subset for people, software systems, containers, relationships, basic metadata, and one explicitly keyed container view.
+- A documented Kontur implementation of the supported Structurizr-inspired DSL: people, organizations, systems/platforms, containers/components, APIs/topics, relationships, metadata, responsibilities, deployments, bindings, correlations, and eight architecture views. Unsupported constructs produce explicit diagnostics.
 - The Rust parser, architecture model, reference resolution, semantic validation and view projection shared by the CLI and preview.
-- The `kontur view <file.dsl> --view <key>` JSON CLI and a VS Code preview opened with **Kontur: Open Preview**. It reflects unsaved edits, reports diagnostics, retains the last valid diagram as stale on errors, and preserves pan/zoom through edits and webview recreation. Diagram people, containers and system boundaries navigate to their declarations on double-click or Enter; the editor cursor highlights the matching visible item.
+- A VS Code preview opened with **Kontur: Open Preview**. It reflects unsaved edits, provides Rust-selected views and parameters, reports diagnostics, retains the last valid diagram as stale on errors, and preserves selection and pan/zoom through edits and webview recreation. Visible elements, correlated claims, definitions and evidence navigate to their source; the editor cursor highlights matching visible declarations.
 - Offline native CLI composition through importer-relative `!external "relative/path" as alias`, entry-relative source identities, direct-import symbol resolution and schema-4 JSON with per-workspace and import-alias provenance. See the [external workspace example](examples/external-workspaces/README.md) and [loading limits](docs/dsl-subset.md#native-cli-local-composition).
 - A Linux x64 VSIX containing the Rust service executable and browser assets. The preview loads reachable external dependencies from trusted local workspace roots, reflects open unsaved buffers and tracks dependency recovery. At runtime it needs no separately installed Rust/Cargo or Node.js, network service, account or license server.
 - A saved-file example and CI checks for formatting, linting, Rust/TypeScript contracts, package contents and browser behavior.
 
-Still planned: an LSP with completion/hover/navigation and view selection. Composition is local-file only: no Git fetching, remote loading or `!include`; CI must check out dependencies and pass allowed roots. Source navigation is limited to visible people, containers and system boundaries; relationships and stale diagrams are not navigable. The current preview is supported on Linux x64 only. At Fit, the left-to-right Mermaid view is a wide overview with compact labels; zoom is needed at ordinary screen sizes. This does not promise layout parity or stability. See [the supported DSL subset](docs/dsl-subset.md) and [core/CLI/service contracts](docs/core-api.md).
+Still planned: an LSP with completion, hover and navigation. Composition is local-file only: no Git fetching, remote loading or `!include`; CI must check out dependencies and pass allowed roots. Relationships remain non-navigable; derived relationship evidence is available from endpoint details. The current preview is supported on Linux x64 only. Mermaid layouts can be dense at Fit and may require zoom; layout parity or stability is not promised. See [the supported DSL](docs/dsl-subset.md), [migration fixtures and view notes](examples/migration/README.md), and [core/CLI/service contracts](docs/core-api.md).
 
-**Overall milestone acceptance (not yet complete):** A team opens its repository in VS Code, describes two systems with containers and labeled relationships, and visualizes and edits them locally. Diagnostics are clear, and diagram elements link back to their definitions in the source code.
+**Overall milestone acceptance:** A team opens its repository in VS Code, describes systems with containers and labeled relationships, and visualizes and edits them locally. Diagnostics are clear, and diagram elements/evidence link back to their source declarations. The current migration change still requires review and merge before it is delivered.
 
 ## Getting started
 
@@ -66,7 +85,7 @@ npm run package
 code --install-extension kontur-vscode-preview-linux-x64-0.1.0.vsix
 ```
 
-Open a local `.dsl` file and run **Kontur: Open Preview** from the Command Palette. The extension starts the bundled Rust preview service locally; it does not start a development server or write changes to the source file. The current DSL format declares one view per file, which the Rust core selects automatically.
+Open a local `.dsl` or `.kontur` file and run **Kontur: Open Preview** from the Command Palette. The extension starts the bundled Rust preview service locally; it does not start a development server or write changes to source files. Select a declared view and applicable environment/stage parameters in the preview.
 
 Run the CLI without the browser:
 

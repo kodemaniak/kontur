@@ -42,12 +42,12 @@ test('announces readiness, validates host results and ignores unknown or stale m
   await page.goto('/webview.html');
   await expect.poll(() => page.evaluate(() => window.konturMessages)).toContainEqual({ type: 'ready' });
 
-  await post(page, { type: 'pending', revision: 1 });
+  await post(page, { type: 'pending', revision: 1, selection: null });
   await post(page, { type: 'result', revision: 1, result: exampleResult() });
   await expect(page.locator('#diagram svg')).toBeVisible();
   const validSvg = await page.locator('#diagram svg').evaluate((svg) => svg.outerHTML);
 
-  await post(page, { type: 'pending', revision: 2 });
+  await post(page, { type: 'pending', revision: 2, selection: null });
   await post(page, { type: 'host-error', revision: 2, message: 'Service unavailable' });
   await expect(page.locator('#diagnostics')).toContainText('Service unavailable');
   await expect(page.locator('#status')).toHaveAttribute('data-stale', 'true');
@@ -150,7 +150,7 @@ test('applies only current editor-selection highlights and clears them outside a
   });
   expect(restoredBoundaryStroke).toEqual({ stroke: 'rgb(117, 135, 168)', width: '1.5px', dash: '7px, 4px' });
 
-  await post(page, { type: 'pending', revision: 2 });
+  await post(page, { type: 'pending', revision: 2, selection: null });
   await post(page, { type: 'editor-selection', revision: 1, id: 'order_api' });
   await expect(node).not.toHaveClass(/kontur-source-highlight/);
   await node.dblclick();

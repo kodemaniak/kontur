@@ -14,7 +14,7 @@ beforeAll(() => {
     'run', '--locked', '--quiet', '-p', 'kontur-cli', '--', 'view', dsl, '--view', 'orders-payments',
   ], { cwd: root, encoding: 'utf8' });
   const result = parsePreviewJson(output);
-  if (result.status !== 'ok') throw new Error('Expected the example view to compile');
+  if (result.schemaVersion !== 1 || result.status !== 'ok') throw new Error('Expected the example view to compile');
   view = result.view;
 });
 

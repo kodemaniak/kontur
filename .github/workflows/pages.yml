@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - 'website/**'
-      - 'apps/playground/**'
       - 'apps/preview/**'
       - 'crates/**'
       - 'examples/orders-payments/**'
@@ -43,29 +42,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: apps/playground/package-lock.json
-      - name: Install WASM target and preview dependencies
-        run: |
-          rustup target add wasm32-unknown-unknown
-          npm ci --prefix apps/preview
-      - name: Test and build Playground
-        working-directory: apps/playground
-        run: |
-          npm ci
-          npm test
-          npm run build
-          node tests/wasm-parity.mjs
+          cache-dependency-path: apps/preview/package-lock.json
       - name: Assemble Pages artifact
         run: |
-          mkdir -p _site/playground
           cp -a website/. _site/
-          cp -a apps/playground/dist/. _site/playground/
-          diff -r --exclude=playground website _site
-          test -s _site/playground/index.html
-          test -s _site/playground/app.js
-          test -s _site/playground/styles.css
-          test -s _site/playground/kontur_cli.wasm
-          node apps/playground/scripts/checkArtifact.mjs _site/playground
+          diff -r website _site
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload static site

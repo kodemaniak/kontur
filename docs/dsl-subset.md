@@ -1,60 +1,92 @@
-# Supported Structurizr DSL subset
+# Supported Kontur DSL
 
-Kontur implements this subset itself using the private Pest grammar in `crates/kontur-core/src/parser.pest`. It is not a complete Structurizr DSL parser. Syntax outside this list fails with a diagnostic; it is never silently dropped.
+Kontur implements a documented Structurizr-inspired language in Rust; it does not depend on Structurizr libraries or server. This is a supported subset, not a complete Structurizr DSL implementation. Unsupported syntax produces diagnostics rather than being silently ignored. The three files in [`examples/migration`](../examples/migration/README.md) are the executable reference for the full declaration and view corpus.
 
-## Workspace shape
+## Workspace and composition
 
-Each file contains one complete named workspace, one model and one explicitly keyed container view. A workspace may declare a namespace and import complete local workspace files before `model`. The subset requires `!impliedRelationships false` because implied relationships are not implemented. Declarations use flat ASCII identifiers; element references may be local or use one direct import alias.
+Each file declares one named workspace with an optional namespace, zero or more direct local imports, a model, and views. Imports are resolved relative to the file declaring each import. `!external` composes distinct workspaces; it never merges records based on names or namespaces.
 
-```structurizr
-workspace "Example" {
-    namespace "acme.example"
-    !external "../shared/payments.kontur" as payments
+```kontur
+workspace "Company" {
+    namespace "demo.company"
+    !external "bookshop.kontur" as shop
+    !external "platform.kontur" as platform
     !impliedRelationships false
 
-    model {
-        user = person "User" "Description"
-        system = softwareSystem "System" "Description" {
-            app = container "Application" "Description" "Rust · HTTP/JSON"
-            database = container "Database" "Stores records" "PostgreSQL" {
-                tags "Database"
-            }
-        }
-        uses_app = user -> app "Uses the application"
-        stores_records = app -> payments.database "Reads and writes records" "SQL"
-    }
+    model { ... }
+    correlations { ... }
+    views { ... }
+}
+```
 
-    views {
-        container system "system-containers" {
-            include user app payments.database
-            autoLayout lr
-        }
+Only direct import aliases are visible, as `alias.identifier`; imports are not re-exported. Files must be complete workspaces. `!impliedRelationships false` is required. Namespaces are metadata and need not be unique. Declarations and references use local identifiers; expanded identities are qualified by source key and remain stable across display-name edits.
+
+## Supported architecture
+
+The model supports people, actors, organizations, teams, software systems, platforms, containers, services, datastores, components, APIs, API topics, business processes, deployment environments/nodes/infrastructure nodes and deployment instances. It supports descriptive and technical metadata, tags, application stages, typed responsibilities and relationship evidence.
+
+Relationships include ownership and responsibility (`partOf`, `developedBy`, `operatedBy`, `providedBy`, `customer`, `supportedBy`), C4 dependencies, API interactions (`provides`, `consumes`, `publishes`, `subscribes`), flows, capability use and deployment (`usesCapability`, `runsIn`). Platform bindings associate an API or system with a platform capability/environment for an application stage. References must resolve to compatible elements in the declaring workspace or a direct import.
+
+Examples of nested declarations and relationships:
+
+```kontur
+shop = system "Bookshop" {
+    stages dev, stage, prod
+    owner commerce
+    businessOwner anna
+    orders = service "Order Service" {
+        technology "Rust"
+        checkout = component "Checkout Handler"
+    }
+    events = api "Order Events" {
+        mode async
+        topic created "orders.created"
+    }
+    orders publishes events.created
+}
+```
+
+See [`bookshop.kontur`](../examples/migration/bookshop.kontur) for the complete supported metadata, relationship, deployment, binding and view syntax. Parsers preserve source spans for declarations, references, assertions, imports and view parameters; resolution, validation and projections are separate Rust core responsibilities.
+
+## Explicit identity correlations and claims
+
+When two imported software-system declarations represent one logical system, the consumer may assert that explicitly:
+
+```kontur
+correlations {
+    bookshop_identity = sameSystem shop.shop, platform.shop {
+        description "The customer-facing and platform-owned declarations describe one service."
+        businessOwner customer
     }
 }
 ```
 
-The view scope is a declared software system. Its explicit include list can contain people and containers, including elements owned by a directly imported workspace. Selecting a container adds its original system boundary, but does not add sibling containers. A relationship is displayed exactly when both endpoints are selected. A database is a regular container with the `Database` tag.
+Correlations are consumer-local, system-only, disjoint groups of at least two distinct directly imported systems. They do not change member identities, parentage, source claims or imported files; names alone never correlate records. Name and description claims are singular: differing values remain visible conflicts with all evidence. Responsibilities, stages and tags are additive. Missing claims mean unknown, not contradiction, and no claim is selected as authoritative. The preview exposes the consumer assertion, each member and individual claim evidence as separate source targets.
 
-Every imported file must itself be a complete workspace. Namespace values, when present, are dot-separated segments matching `[A-Za-z_][A-Za-z0-9_-]*`; they are metadata and need not be unique. `!external "relative/path" as alias` is a workspace-header directive, and aliases are local to the importing workspace. References are exactly `alias.identifier`; imports are not re-exported, so a workspace can reference only its own declarations and declarations in its direct imports. Imported workspaces are fully loaded and validated, but their view selections do not affect the entry workspace's selected view.
+## Views
 
-## Supported declarations
+Rust projects eight declared view kinds into renderer-independent records; the VS Code preview renders those records with Mermaid. The view examples, selected memberships and known baseline limitations are documented in the [migration corpus](../examples/migration/README.md).
 
-- `id = person "name" ["description"]`
-- `id = softwareSystem "name" ["description"] { ...containers... }`
-- `id = container "name" ["description"] ["technology"] [ { tags "Tag[,Tag...]" } ]`
-- `relationship_id = source_id|alias.id -> target_id|alias.id "description" ["technology"]`
-- `container softwareSystem_id|alias.id "view-key" { include id|alias.id [id|alias.id ...] [autoLayout lr] }`
-- Optional workspace header declarations: `namespace "acme.team"` and repeated `!external "relative/path.kontur" as alias`
+| Kind | Purpose | Applicable parameters |
+| --- | --- | --- |
+| `landscape` | Root systems/platforms/actors and derived system interactions | layout direction |
+| `containers` | Containers/APIs and relevant participants within a scope | system/platform scope, layout direction, explicit include lists |
+| `components` | Components, incident relationships and parent boundaries | scope, layout direction |
+| `apis` | An API and its providers/consumers | API scope, layout direction |
+| `ownership` | Systems, APIs, processes and responsible organizations/people | layout direction |
+| `deployment` | One environment and its nodes, instances and applicable bindings | environment, application stage, optional scope, layout direction |
+| `platformCapabilities` | Platform capabilities/environments and stage-specific bindings | application stage, optional scope, layout direction |
+| `technicalDependencies` | Capability graph and concrete API interactions | application stage, optional scope, layout direction |
 
-People and systems may have descriptions. Containers may have a description and technology. Relationships require a description and may have technology. Names and metadata are double-quoted. `\"` and `\\` are the supported escapes. `//` line comments and `/* ... */` block comments are supported; line endings may be LF or CRLF.
+Layouts are `lr`, `rl`, `tb` and `bt`. The preview selects the first declared view initially, preserves the selected view and parameter tuple while valid, and does not silently replace a removed/invalid view. It retains the last valid diagram as stale and offers current choices for recovery.
 
-## Not supported
+## Unsupported syntax
 
-Anonymous declarations, qualified declarations, references with more than two segments, `!include`, other workspace directives, implied relationships, relationship tags/properties, components, deployment models/views, other view kinds, `include *`, expressions, `exclude`, styles, scripts, manual layout and full error recovery are not supported. These constructs return explicit unsupported-feature diagnostics where recognized; malformed syntax returns syntax diagnostics. No input is accepted partially.
+This is not full Structurizr compatibility. Constructs outside the documented grammar—including `!include`, implied relationships, scripts/styles/manual geometry and unsupported element or relation forms—are diagnosed. Malformed input does not produce a partial successful model or projection.
 
 ## Native CLI local composition
 
-The native CLI loads only explicitly named relative local files. Every import path resolves from the canonical parent directory of the file declaring it, including imports declared in transitive dependencies; there is no entry-relative fallback. By default, targets must remain under the entry file's directory; add sibling checkout roots explicitly. These roots grant permission but never change the path base:
+The native CLI loads explicitly named relative local files only. Every import resolves from the canonical parent directory of the file declaring it, including transitive dependencies; there is no entry-relative fallback. By default targets must remain under the entry file's directory; add sibling checkout roots explicitly:
 
 ```sh
 cargo run --locked -p kontur-cli -- view examples/external-workspaces/company/company.dsl \
@@ -63,10 +95,12 @@ cargo run --locked -p kontur-cli -- view examples/external-workspaces/company/co
 
 The loader rejects absolute/remote paths, non-regular files, invalid UTF-8, cycles and targets outside allowed roots. It accepts `.dsl` and `.kontur` files and validates contents rather than inferring syntax from extensions. Limits are 5 MiB per file, 20 MiB total distinct source text, 128 distinct sources, and 32 external edges in a dependency chain. Paths are canonicalized and checked before reading targets. This protects normal editor/CI use but is not a sandbox against another process concurrently replacing filesystem components; checkouts are assumed not to be hostile concurrent mutators.
 
-Unnamespaced single-file inputs retain schema-1 IDs and JSON. Namespaced/composed CLI results use schema 4 with canonical entry-relative source keys and `<source-key>#<local-id>` identities, provenance on selected records, the entry workspace's ordered direct-import alias table, canonical per-file source locations and all loaded workspaces in deterministic dependency order. Source keys use `/`, may contain `..`, and percent-escape `%`, `#` and other bytes outside ASCII letters/digits/`-._~/`. Namespaces and display names may repeat across distinct files. Moving the whole checkout while preserving relative layout keeps IDs; moving one source changes its ID. A failure returns diagnostics only, never a partial view. Composition is local and offline; Git revision pinning, remote repository fetching, VS Code multi-file support and `!include` remain deferred. Reproducible CI should check out required sibling repositories and pass their roots explicitly. Import paths remain stable when a workspace is selected standalone or as a dependency, although IDs are relative to the selected entry.
+Unnamespaced single-file inputs retain schema-1 IDs and JSON. Namespaced/composed legacy selections use schema 4; expanded selections and correlations use schema 5, with `<source-key>#<local-id>` identities, workspace ownership, import aliases, canonical source locations and typed projections/claim evidence. A failure returns diagnostics only, never a partial view. Composition is local and offline; Git revision pinning, remote repository fetching and `!include` remain deferred. Reproducible CI should check out required sibling repositories and pass their roots explicitly.
 
-`autoLayout lr` is a renderer-neutral layout direction hint. The core does not calculate positions or generate Mermaid.
+`autoLayout` is a renderer-neutral layout direction hint. The core does not calculate positions or generate Mermaid.
 
-## VS Code preview scope
+## VS Code preview
 
-On Linux x64, install the packaged Kontur extension, open a local `.dsl` or `.kontur` entry file and run **Kontur: Open Preview**. The session remains bound to that entry when focus changes or its editor closes. The native service receives open editor snapshots and trusted local workspace roots, then loads only reachable `!external` dependencies; unsaved buffers override disk for reachable existing files, and closed dependencies use disk. The preview updates on dependency edits and filesystem changes, recovers when a missing dependency is created, reports diagnostics, retains the last valid diagram as stale on errors, and preserves the viewport across edits and webview recreation. Single-click selects a visible person, container or system boundary; double-click or Enter navigates to its actual declaration file. The editor cursor highlights the narrowest matching visible declaration. Stale diagrams have no active source mappings. External workspace ownership is shown as a subtle hint without extra workspace boxes. There is no view picker or LSP in this slice; relationships remain non-navigable. The extension bundles its Rust service and web assets and needs no local server, Cargo, separately installed Node.js or network access at runtime. The package baseline is Ubuntu 26.04.1 x86-64 with glibc 2.43; musl/Alpine and other host architectures are unsupported.
+On Linux x64, install the packaged extension, open a local `.dsl` or `.kontur` entry file and run **Kontur: Open Preview**. The session remains bound to that entry when focus changes or its editor closes. The native service receives open editor snapshots and trusted local workspace roots, then loads only reachable `!external` dependencies; unsaved buffers override disk for reachable existing files, and closed dependencies use disk. Unsaved dependency edits, external file changes and missing-file creation update or recover the preview without saving source files.
+
+Choose a declared view and applicable environment/stage parameters from the Rust-returned choices. Single-click selects a visible item and exposes claims/relationship evidence; double-click or Enter navigates only to a host-mapped declaration. Stale diagrams retain their SVG and viewport but have no active source targets. The extension bundles its Rust service and web assets and needs no local server, Cargo, separately installed Node.js or network access at runtime. The package baseline is Ubuntu 26.04.1 x86-64 with glibc 2.43; musl/Alpine and other host architectures are unsupported.

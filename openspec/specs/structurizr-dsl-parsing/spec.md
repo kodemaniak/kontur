@@ -18,7 +18,7 @@ The parser SHALL expose `parse(&SourceFile) -> Result<ParsedWorkspace, Vec<Diagn
 - **THEN** it uses only our owned syntax/source/diagnostic types, without importing a parsing library or converting that library's parse tree or errors
 
 ### Requirement: Explicit supported DSL subset
-The parser SHALL accept one workspace containing a model and one explicitly keyed container view; named people, software systems and nested containers; inline descriptions/technologies; container tags; named labeled relationships with optional technology; explicit include lists; and optional `autoLayout lr`. It SHALL require explicit flat declaration identifiers and `!impliedRelationships false`, and support `//` and `/* ... */` comments, LF/CRLF, Unicode text and quoted strings with escaped quotes/backslashes. Database records SHALL use container declarations with tags rather than a non-Structurizr `database` keyword. It SHALL additionally parse an optional workspace-header `namespace "name"` and repeated workspace-header `!external "relative-path" as alias` declarations, retaining workspace name and namespace/path/alias occurrence spans without loading targets. Header directives SHALL precede `model` and otherwise be order-independent; namespace and implied-relationship directives SHALL NOT repeat. Namespace values SHALL be nonempty dot-separated segments matching `[A-Za-z_][A-Za-z0-9_-]*`. Element references SHALL be a flat local identifier or exactly `alias.identifier` in relationship endpoints, view scopes and view selections. Qualified declarations and longer reference chains SHALL remain unsupported. Aliases SHALL use the existing flat identifier syntax. The exact subset SHALL be documented.
+The parser SHALL accept the documented Kontur DSL for workspaces, namespaces, direct `!external` imports, organizations, teams, people, systems/platforms, containers, components, APIs/topics, actors, business processes, deployment environments/nodes/instances, metadata, responsibilities, typed relationships, platform bindings, and consumer-owned identity-correlation assertions. It SHALL accept the eight view kinds `landscape`, `containers`, `components`, `apis`, `ownership`, `deployment`, `platformCapabilities`, and `technicalDependencies`, with their documented scope, environment, stage, inclusion and layout parameters. Syntax may be refined from Structurizr examples where consistency or source clarity improves, but the complete supported contract SHALL be documented and migration fixtures SHALL remain parseable or have explicit documented replacements. `!external` SHALL continue to declare local workspace composition; identity correlation SHALL be a separate explicit assertion in the consuming workspace. The parser SHALL retain occurrence source spans for declarations, references, assertions, view parameters and imports, and SHALL NOT load files or resolve symbols.
 
 #### Scenario: Orders and Payment source
 - **WHEN** the real DSL example is parsed
@@ -35,6 +35,14 @@ The parser SHALL accept one workspace containing a model and one explicitly keye
 #### Scenario: Malformed namespace and alias syntax
 - **WHEN** namespace segments are empty or contain slashes, the `as` alias is missing, or a reference has more than two identifier segments
 - **THEN** parsing returns a located syntax or unsupported-feature diagnostic rather than accepting an ambiguous identity or dropping tokens
+
+#### Scenario: Parse consumer-owned correlation syntax
+- **WHEN** a workspace declares `correlations { orders = sameSystem a.orders, b.orders { description "Order processing" } }` after its model and before views
+- **THEN** parsing returns the correlation members and their source spans without merging records or checking whether targets exist
+
+#### Scenario: Imports remain distinct from correlation
+- **WHEN** a workspace declares `!external` imports but no identity correlation
+- **THEN** parsing records imports and does not infer a shared identity from matching names or identifiers
 
 ### Requirement: Unsupported and malformed input fails visibly
 The parser SHALL reject unsupported constructs including anonymous declarations, hierarchical declaration identifiers, additional view kinds, wildcard/expression selectors, `exclude`, import forms other than workspace-header `!external`, scripts and styles with an unsupported-feature diagnostic. Missing required subset forms, unclosed strings/comments/blocks, unexpected tokens and extra arguments SHALL produce source-located diagnostics. No unconsumed content or disabled implicit-relationship requirement SHALL silently disappear. `!external` inside a model or view SHALL NOT be interpreted as workspace composition.
@@ -54,3 +62,14 @@ The parser SHALL reject unsupported constructs including anonymous declarations,
 #### Scenario: Import at an unsupported location
 - **WHEN** an external directive occurs inside `model` or a container view
 - **THEN** parsing fails at that directive and does not insert a target file's declarations
+
+### Requirement: Existing architecture examples demonstrate the supported DSL
+The repository's architecture examples SHALL collectively demonstrate every supported DSL feature, all eight view kinds and applicable parameters, `!external` references, consumer-owned identity correlations, and representative corroborating, complementary, and conflicting claims. They SHALL remain readable documentation and SHALL also be exercised as Rust parser/core and VS Code acceptance fixtures. A supported feature SHALL NOT be considered migrated solely because it appears in an isolated test string absent from the examples.
+
+#### Scenario: Example corpus covers supported language
+- **WHEN** the documented example corpus is checked against the supported DSL contract
+- **THEN** every supported declaration, relationship, metadata form, view kind, view parameter, import/correlation behavior, and claim outcome has an example
+
+#### Scenario: Examples are exercised by the Rust and plugin paths
+- **WHEN** the architecture examples are run through Rust compilation and the packaged VS Code preview
+- **THEN** supported examples compile and render their intended views, while conflict examples expose the expected source-attributed disagreement

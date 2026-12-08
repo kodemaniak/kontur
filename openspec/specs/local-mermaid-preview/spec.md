@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Specify single-view core composition, the checked CLI transport boundary, the shared Mermaid presentation adapter, honest live-preview recovery and viewport behavior, and the reproducible local VS Code preview foundation.
+Specify Rust-backed architecture view orchestration, the checked CLI/service transport boundary, shared Mermaid presentation, honest live-preview recovery and viewport continuity for local VS Code modeling.
 
 ## Requirements
 
 ### Requirement: Shared core orchestration and CLI contract
-The core SHALL expose `compile_view(&SourceFile, &ViewKey) -> Result<ResolvedView, Vec<Diagnostic>>`, composing parse, resolve, validate and project in order, stopping before later stages when errors occur. The CLI SHALL read `kontur view <file.dsl> --view <key>` and emit one version-1 JSON success or diagnostic document. Success SHALL exit zero; argument, I/O and core failures SHALL exit nonzero without a successful partial view. JSON DTOs and serialization SHALL belong to the CLI boundary, not the model/core modules.
+The core SHALL retain explicit-key compilation using shared parse, resolve, validate and project operations, extended with correlation/reconciliation for supported compositions. Each stage SHALL stop on failure without successful partial output. The CLI SHALL retain `kontur view <file.dsl> --view <key>`, zero exit on success, nonzero on argument/I/O/core failure, and JSON DTO ownership outside core. Existing explicit container views without correlation SHALL retain legacy schema-1 or composed schema-4 output as applicable; expanded views/correlations SHALL emit schema 5 with typed projection/claim metadata and selected view/parameters. Legacy architecture IDs and source coordinates SHALL remain unchanged. Core SHALL not depend on transport or rendering.
 
 #### Scenario: Successful CLI projection
 - **WHEN** the CLI receives the example file and its explicit view key
@@ -18,7 +18,7 @@ The core SHALL expose `compile_view(&SourceFile, &ViewKey) -> Result<ResolvedVie
 - **THEN** the CLI emits `status: "error"` with typed diagnostics, exits nonzero and does not emit an `ok` view
 
 ### Requirement: Single-view core composition
-The core SHALL additionally expose `compile_single_view(&SourceFile) -> Result<ResolvedView, Vec<Diagnostic>>`, composing the same parse, resolve, validate and project stages used by `compile_view`. It SHALL select the sole validated view without a caller-supplied key and preserve its actual key, stable identities and source spans. Missing/multiple views and unsupported/invalid source SHALL produce useful existing-category diagnostics with no successful partial view; source rejected by the existing single-view grammar SHALL remain rejected without broadening the DSL. The facade SHALL own orchestration and selection policy, depend only on the existing core modules, and perform no file/process/network, transport serialization or presentation work. The explicit-key facade and CLI SHALL remain compatible.
+The core SHALL retain a single-view compilation facade for legacy/single-text callers, composing the same semantic stages and preserving stable IDs/spans. It SHALL accept documented expanded DSL when exactly one supported view is declared. Zero or multiple views SHALL produce existing-category diagnostics, never an arbitrary selection. The VS Code service SHALL use explicit selection/discovery rather than this facade. Filesystem loading SHALL remain outside this single-text facade; unsupported composition forms SHALL still fail explicitly. The facade SHALL perform no I/O, serialization or presentation.
 
 #### Scenario: Example view is selected without configuration
 - **WHEN** the example source is compiled through the single-view facade
@@ -33,7 +33,7 @@ The core SHALL additionally expose `compile_single_view(&SourceFile) -> Result<R
 - **THEN** the existing stage-specific diagnostics and source locations are returned without bypassing checks to create a preview
 
 ### Requirement: Checked transport boundary
-TypeScript SHALL validate legacy schema-1 and composed schema-4 results before rendering, including discriminated success/error shape, IDs, record types, metadata, source locations, parents and relationship endpoints. Composed successes SHALL additionally validate `mainWorkspaceId`, the workspace table, every selected item's declared `workspaceId`, and the ordered direct-import alias records. Each alias record SHALL contain a nonempty alias and a `workspaceId` present in the workspace table; malformed records and unknown workspace ownership SHALL be rejected. Contract fixtures SHALL exercise actual Rust output against TypeScript. The adapter SHALL NOT resolve DSL symbols, recompute membership or repair invalid records. Persisted webview results SHALL pass equivalent checks before restoration; dependency metadata SHALL not itself authorize a navigable source.
+TypeScript SHALL validate supported legacy schema-1/schema-4 results and expanded schema-5 records before rendering. It SHALL check exact success/error shapes, IDs/kinds, metadata, source locations, parent/boundary maps, endpoints, selection descriptors/parameters, derived-edge evidence and correlation/claim records. Workspace membership and direct-import alias targets SHALL reference declared workspaces; correlation members and evidence SHALL reference supplied source records, never authorize new file access. Real Rust output SHALL be exercised in TypeScript contract fixtures. Presentation SHALL not resolve symbols, repair data or recompute membership. Persisted state SHALL pass equivalent checks; incompatible versions SHALL be safely discarded and recompiled. New service version 3 SHALL use schema 5 even for a legacy-shaped selected projection.
 
 #### Scenario: Malformed or incompatible response
 - **WHEN** a result is truncated, has an unsupported version or references an absent selected endpoint
@@ -47,12 +47,24 @@ TypeScript SHALL validate legacy schema-1 and composed schema-4 results before r
 - **WHEN** a composed result contains a malformed alias record or an import record references a workspace absent from the workspace table
 - **THEN** the consumer rejects the result rather than guessing or dropping provenance
 
-#### Scenario: Legacy browser and composed VSIX callers
-- **WHEN** existing single-text browser/WASM and composed VSIX results reach the shared consumer
+#### Scenario: Legacy results and composed VSIX callers
+- **WHEN** legacy single-text schema-1 and composed VSIX results reach the shared consumer
 - **THEN** legacy schema-1 and composed schema-4 variants render with their supplied identities and source locations preserved
 
+#### Scenario: Expanded projection and claims
+- **WHEN** an expanded schema-5 projection with correlated claim conflicts reaches either shared-preview host
+- **THEN** checked identities, all conflicting values and source evidence are preserved without selecting a winner
+
+#### Scenario: Hostile claim text
+- **WHEN** claim values or provenance contain Mermaid-like directives or markup
+- **THEN** they remain inert display text and cannot inject diagram structure, script execution or external requests
+
+#### Scenario: Main workspace view choices
+- **WHEN** the service discovers views across the composed dependency graph
+- **THEN** only main-workspace descriptors, defaults and explicit choices are offered in declaration order
+
 ### Requirement: Mermaid is a presentation adapter
-The TypeScript adapter SHALL consume checked resolved view data, produce Mermaid flowcharts and preserve supplied nodes, required system boundaries, relationship directions/labels and parallel edges. It SHALL retain database-tag presentation, label escaping, strict Mermaid security and fit/pan/zoom. Presentation SHALL accept checked updates independently of host transport and SHALL NOT fetch DSL, select views, infer membership, use spike fixture types or replace core identities with Mermaid IDs. The extension and browser tests SHALL share this implementation. Composed items outside `mainWorkspaceId` SHALL receive a subtle badge containing only each matching direct import alias, in import declaration order, on externally owned visible elements and their system boundaries. Relationship labels SHALL remain unchanged. Accessible labels SHALL identify the imported alias or aliases. No additional workspace boxes SHALL be drawn and the presentation SHALL NOT imply that an external workspace means an externally operated system. Legacy presentation SHALL remain unchanged.
+The TypeScript adapter SHALL render checked typed projections for all eight view kinds, preserving supplied nodes, boundaries, declared/derived relationship distinctions, labels, parallel edges, logical mappings and source evidence. It SHALL retain database-tag presentation, accessibility, strict security, escaping and fit/pan/zoom; fonts/assets SHALL be bundled locally or use system fallbacks. It SHALL not fetch DSL, select semantic membership, infer correlations or use renderer IDs as architecture identities. Extension and browser harness SHALL share this implementation. Composed external items SHALL retain subtle direct-import alias badges in declaration order and accessible provenance labels, without extra workspace boxes or implying external operation. Logical correlated nodes SHALL expose every source member and consumer assertion; relationship labels SHALL not be overwritten with provenance. The former Playground is only a manually reviewed visual starting point; pixel styling/layout parity is not required.
 
 #### Scenario: Compare Orders and Payment with the spike
 - **WHEN** the DSL example's complete explicit view is rendered
@@ -74,8 +86,12 @@ The TypeScript adapter SHALL consume checked resolved view data, produce Mermaid
 - **WHEN** the entry workspace directly imports a target under aliases `bs` and `catalog` and displays an element from that target
 - **THEN** the element and its external system boundary display one badge per alias in declaration order, while relationship labels remain unchanged
 
+#### Scenario: Show a claim conflict
+- **WHEN** a checked projection contains conflicting claims for a correlated element
+- **THEN** every conflicting value and source location is accessible and no value is silently presented as the winner
+
 ### Requirement: Viewport continuity across live updates
-The presenter SHALL retain fit/pan/zoom controls and preserve the current viewport across successful live updates. Equal fitted geometry SHALL preserve the same viewport; changed geometry SHALL preserve relative center and zoom rather than automatically fit. Initial rendering and an explicit Fit action SHALL fit the diagram. This requirement SHALL NOT imply stable Mermaid node positions or preserved diagram state across different document sessions.
+For source updates within the same selected view key and parameter tuple, the presenter SHALL preserve the current viewport: identical fitted geometry retains it exactly, changed geometry retains relative center and zoom. Initial rendering, explicit Fit, and the first successful render of a different view/parameter tuple SHALL fit. A pending view change SHALL not reset the last-valid stale diagram's viewport. Recreating the same panel SHALL restore its last-rendered selection and viewport rather than fitting again; if a different requested selection later completes, that new selection SHALL fit. Per-view viewport history, stable node coordinates and persistence across document sessions SHALL NOT be required.
 
 #### Scenario: Update after zooming and panning
 - **WHEN** the user zooms/pans and a new result renders with unchanged fitted geometry
@@ -84,6 +100,10 @@ The presenter SHALL retain fit/pan/zoom controls and preserve the current viewpo
 #### Scenario: Update changes diagram dimensions
 - **WHEN** a label or relationship edit changes fitted geometry
 - **THEN** the presenter retains relative viewport framing and working pan/zoom controls without promising unchanged node coordinates
+
+#### Scenario: Change selection
+- **WHEN** a different view or parameter tuple renders successfully
+- **THEN** that new result fits rather than inheriting the old selection's framing
 
 ### Requirement: Error and recovery state is honest
 Within a preview session, a document edit SHALL immediately mark displayed output as pending/out-of-date. Parse, semantic, transport, process and rendering errors SHALL display useful diagnostics and retain the last successfully rendered diagram visibly marked stale. Only successful rendering of the current revision SHALL replace it and clear stale state; older responses/renders SHALL NOT overwrite newer results, pending state or errors. On initial load with no valid diagram, errors SHALL display without fabricating a preview. Within-session webview restoration SHALL preserve last-valid output as specified by the VS Code host; persistence across closed sessions SHALL NOT be required.
@@ -104,8 +124,12 @@ Within a preview session, a document edit SHALL immediately mark displayed outpu
 - **WHEN** a zoomed composed preview becomes invalid and its webview is recreated
 - **THEN** workspace hints, last-valid diagram, stale status and viewport are retained, but stale source mappings remain disabled
 
+#### Scenario: Pending view change retains stale framing
+- **WHEN** another view or parameter tuple is requested while its render is pending
+- **THEN** the last-valid stale diagram keeps its viewport until a successful result for the new selection fits
+
 ### Requirement: Reproducible project foundation and test-first delivery
-The implementation SHALL retain the two-crate Cargo workspace, locked Rust/npm dependencies, documented and pinned toolchains, real DSL example and supported-subset/API documentation, and add the static preview build and VS Code extension package. CI SHALL cover formatting, linting, core/host/transport tests, browser presentation behavior, package contents and supported-platform installed-extension acceptance, with unavailable desktop checks disclosed. Each new behavior or fix SHALL follow an executed failing test, minimum passing implementation and refactoring; unavailable checks SHALL be disclosed. Spikes SHALL remain comparison material, and generated binaries, dependency trees and caches SHALL NOT be committed. Applicable third-party notices SHALL accompany distributed native and preview assets.
+The implementation SHALL retain the two-crate Cargo workspace, locked Rust/npm dependencies, documented and pinned toolchains, executable DSL examples and supported-subset/API documentation, plus the static preview build and VS Code extension package. CI SHALL cover formatting, linting, core/host/transport tests, browser presentation behavior, package contents and supported-platform installed-extension acceptance, with unavailable desktop checks disclosed. Each new behavior or fix SHALL follow an executed failing test, minimum passing implementation and refactoring; unavailable checks SHALL be disclosed. Visualization spikes SHALL remain comparison material, and generated binaries, dependency trees and caches SHALL NOT be committed. Applicable third-party notices SHALL accompany distributed native and preview assets.
 
 #### Scenario: Fresh setup and verification
 - **WHEN** a developer or CI follows the documented locked setup and verification commands

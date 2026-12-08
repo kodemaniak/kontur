@@ -5,21 +5,20 @@
 
 This is the **strategic roadmap**, not an independent status tracker. [GitHub issues](https://github.com/kodemaniak/kontur/issues) and PRs are authoritative for progress; [OpenSpec](../openspec/specs) specifies technical behavior. Update this document when milestones, dependencies or architectural decisions change, rather than mirroring individual task checkboxes.
 
-## Current starting point (19 November 2026)
+## Current starting point (December 2026)
 
-- [PR #20](https://github.com/kodemaniak/kontur/pull/20) (open draft) provides the **first** shared Rust-to-WASM Playground vertical slice, native/WASM compile-result parity and a browser Mermaid presenter. **Not yet complete or merged.**
-- [PR #21](https://github.com/kodemaniak/kontur/pull/21) (open) updates the website pitch with Architecture as Context. It does not implement MCP or agent integrations.
-- The existing Rust CLI/VS Code preview supports only a documented DSL/view subset. The browser Playground has richer experimental behavior that should be migrated **incrementally, not rewritten**. [Core contracts](core-api.md) and [current DSL subset](dsl-subset.md) describe the base.
-- Existing OpenSpec capabilities include parsing, model, validation, resolution, view projection, diagnostics and preview. Those specifications are design/test contracts, **not evidence of complete Playground parity**.
+- The local Rust core supports the documented architecture DSL, source-preserving composition/correlation, claim reconciliation, validation and eight typed view projections. The VS Code preview presents those projections and is the local modeling surface; the browser Playground has been retired after packaged acceptance.
+- The Linux x64 VSIX smoke exercises all eight migration example views, parameters, conflict provenance/navigation, invalid-source recovery and source immutability. Changes remain subject to normal review and merge before this milestone is considered delivered.
+- The implemented local scope is still one `.dsl`/`.kontur` entry with local `!external` dependencies. Git-pinned references, remote loading, LSP and hosted aggregation remain later work. [Core contracts](core-api.md), [supported DSL](dsl-subset.md), and [retained migration fixtures](../examples/migration/README.md) document the current basis.
 
 ## Milestones and dependencies
 
 | # | Milestone | Outcome / acceptance signal | Tracking |
 | --- | --- | --- | --- |
-| **1** | Shared Rust/WASM vertical slice | Same editable representative DSL compiled by native Rust and browser/WASM into compatible JSON and Mermaid preview; landing page preserved | [PR #20](https://github.com/kodemaniak/kontur/pull/20) — open draft |
+| **1** | Shared Rust vertical slice | Representative DSL compiled by native Rust into compatible CLI and VS Code preview results; landing page preserved | [PR #20](https://github.com/kodemaniak/kontur/pull/20) — open draft |
 | **2** | DSL and view-selection parity | Common DSL/view-selection contract, stable IDs and diagnostics, fixtures executable in both hosts | [#22](https://github.com/kodemaniak/kontur/issues/22) |
 | **3** | Multi-source assertions and reconciliation | Source-aware assertions, explicit identity matching, provenance, honest ambiguity/conflict states; synthetic multi-repo example | [#23](https://github.com/kodemaniak/kontur/issues/23) |
-| **4** | Full Playground view parity | Port the **eight existing Playground views** to Rust projections; fix component scoping; remove duplicate JS parsing/merge/semantics only when parity is proven | [#24](https://github.com/kodemaniak/kontur/issues/24) |
+| **4** | Local DSL and view migration | Rust-backed DSL, explicit correlations/claim provenance and eight VS Code views; remove duplicate browser semantics only after packaged acceptance | [#24](https://github.com/kodemaniak/kontur/issues/24) |
 | **5** | Architecture Query API | Renderer-independent, source-aware structured queries for systems, APIs, responsibilities, platforms and dependencies | [#25](https://github.com/kodemaniak/kontur/issues/25) |
 | **6** | Architecture Explorer | Click/tap element details, compact graph views, searchable API catalog and linked OpenAPI/AsyncAPI reference UI | [#26](https://github.com/kodemaniak/kontur/issues/26) |
 | **7** | Read-only MCP / Agent Context | The **same** query semantics exposed locally through MCP to coding agents, with source and uncertainty information | [#27](https://github.com/kodemaniak/kontur/issues/27) |
@@ -30,7 +29,7 @@ The numbers describe a **logical dependency order**, not time commitments. Miles
 
 ```mermaid
 flowchart LR
-  M1["1 · Rust/WASM slice"] --> M2["2 · DSL & view contracts"]
+  M1["1 · Rust slice"] --> M2["2 · DSL & view contracts"]
   M2 --> M3["3 · Multi-source assertions"]
   M2 --> M4["4 · View parity"]
   M3 --> M4
@@ -42,7 +41,7 @@ flowchart LR
 
 ## Architectural guardrails
 
-1. **One semantic core.** Parsing, identity, reference resolution, validation, reconciliation and typed view/query projections belong in Rust. Native service/CLI, browser/WASM, VS Code and MCP share the model and semantics. Source locations and stable IDs survive every projection.
+1. **One semantic core.** Parsing, identity, reference resolution, validation, reconciliation and typed view/query projections belong in Rust. Native service/CLI, VS Code and future hosts share the model and semantics. Source locations and stable IDs survive every projection; WASM remains an option, not a current host requirement.
 2. **Architecture as facts, not pictures.** A view is a typed projection. Mermaid is a replaceable graph renderer; catalog, detail, responsibility and reconciliation views need not be graphs. The core must not depend on Mermaid, browser frameworks or MCP transport.
 3. **Git-versioned sources remain authoritative.** Kontur DSL and linked, versioned OpenAPI/AsyncAPI contracts provide the documented architecture. Discovered and measured evidence can add assertions; neither they nor a central index silently rewrite the DSL. AI changes remain Git-reviewed edits.
 4. **Multiple truths remain visible.** Keep each source's assertions and provenance. Distinguish confirmation, complement, ambiguity and actual contradiction. Missing data is not negation; two people with the same responsibility role are not a conflict by default.
@@ -72,7 +71,7 @@ A generic policy engine, RDF-style assertion reification, full Kubernetes/IaC di
 
 ## Related work and specifications
 
-- [Initial Rust/WASM integration: PR #20](https://github.com/kodemaniak/kontur/pull/20)
+- [Initial Rust integration: PR #20](https://github.com/kodemaniak/kontur/pull/20)
 - [Architecture as Context landing-page pitch: PR #21](https://github.com/kodemaniak/kontur/pull/21)
 - [Architecture-model, validation, parsing and projection specs](../openspec/specs)
 - [Core API and host/service contract](core-api.md)

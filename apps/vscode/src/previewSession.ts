@@ -3,7 +3,7 @@ import type { PreviewServiceResponse } from '../../preview/src/serviceContract';
 import type { PreviewRequest } from './serviceProcess';
 
 export type PreviewSessionMessage =
-  | { type: 'pending'; revision: number }
+  | { type: 'pending'; revision: number; selection: PreviewRequest['selection'] }
   | {
     type: 'result'; revision: number; result: PreviewResult;
     dependencies: PreviewServiceResponse['dependencies']; documents: PreviewRequest['documents'];
@@ -28,7 +28,13 @@ export class PreviewSession {
   private readonly clock: NonNullable<PreviewSessionOptions['clock']>;
   private service: PreviewServiceClient;
   private revision = 0;
-  private pending?: { revision: number; documents: PreviewRequest['documents']; allowedRoots: string[] };
+  private pending?: {
+    revision: number;
+    documents: PreviewRequest['documents'];
+    allowedRoots: string[];
+    selection: PreviewRequest['selection'];
+  };
+  private selection: PreviewRequest['selection'] = null;
   private dependencies?: Set<string>;
   private discoveryUnsettled = true;
   private timer?: unknown;
@@ -65,6 +71,15 @@ export class PreviewSession {
     if (!this.disposed) this.queueSnapshot(false);
   }
 
+  selectView(selection: NonNullable<PreviewRequest['selection']>): void {
+    if (this.disposed) return;
+    this.selection = {
+      viewKey: selection.viewKey,
+      parameters: { ...selection.parameters },
+    };
+    this.queueSnapshot(false);
+  }
+
   retry(): void {
     if (this.disposed || !this.failed) return;
     const oldService = this.service;
@@ -96,9 +111,13 @@ export class PreviewSession {
       revision,
       documents: this.options.readDocuments().map(({ documentUri, text }) => ({ documentUri, text })),
       allowedRoots: [...this.options.allowedRoots()],
+      selection: this.selection && {
+        viewKey: this.selection.viewKey,
+        parameters: { ...this.selection.parameters },
+      },
     };
     this.debounceElapsed = !debounce;
-    this.post({ type: 'pending', revision });
+    this.post({ type: 'pending', revision, selection: this.pending.selection });
     this.clearTimer();
     if (debounce) {
       this.timer = this.clock.setTimeout(() => {
@@ -119,13 +138,25 @@ export class PreviewSession {
     this.inFlight = true;
     try {
       const response = await this.service.request({
-        schemaVersion: 2,
+        schemaVersion: 3,
         revision: snapshot.revision,
         entryUri: this.options.documentUri,
         documents: snapshot.documents,
         allowedRoots: snapshot.allowedRoots,
+        selection: snapshot.selection,
       });
       if (!this.disposed && snapshot.revision === this.revision) {
+        const result = response.result;
+        if (result.schemaVersion === 5) {
+          const selectedKey = result.selection.viewKey;
+          if (result.views.some((view) => view.key === selectedKey)) {
+            this.selection = {
+              viewKey: selectedKey,
+              parameters: Object.fromEntries(Object.entries(result.selection.parameters)
+                .filter((entry): entry is [string, string] => entry[1] !== null)),
+            };
+          }
+        }
         this.dependencies = new Set(response.dependencies.map(({ documentUri }) => documentUri));
         this.discoveryUnsettled = false;
         this.post({

@@ -2,13 +2,26 @@ use std::collections::HashMap;
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, sort_diagnostics};
 use crate::model::{
-    ComposedModel, Element, ElementId, ElementKind, LayoutDirection, Relationship, RelationshipId,
+    ArchitectureElement, ArchitectureElementKind, ArchitectureProperty, ArchitectureRelationship,
+    ArchitectureRelationshipKind, ArchitectureViewDefinition, ArchitectureViewKind, ComposedModel,
+    Element, ElementId, ElementKind, IdentityCorrelation, LayoutDirection, MetadataValue,
+    MetadataValueKind, PlatformBinding, Relationship, RelationshipId, Responsibility,
     ViewDefinition, ViewKey, Workspace, WorkspaceDefinition, WorkspaceId, WorkspaceImport,
 };
-use crate::parser::{IdentifierRef, ParsedElementKind, ParsedWorkspace};
+use crate::parser::{
+    IdentifierRef, ParsedElementKind, ParsedExpandedElementKind, ParsedExpandedRelationshipKind,
+    ParsedViewKind, ParsedWorkspace,
+};
 use crate::source::{SourceId, SourceSpan};
 
 pub fn resolve(parsed: &ParsedWorkspace) -> Result<Workspace, Vec<Diagnostic>> {
+    if let Some(span) = expanded_record_span(parsed) {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::UnsupportedFeature,
+            "The single-workspace resolver does not compile expanded architecture records yet.",
+            Some(span),
+        )]);
+    }
     if let Some(namespace) = &parsed.namespace {
         return Err(vec![Diagnostic::error(
             DiagnosticCode::UnsupportedFeature,
@@ -151,6 +164,32 @@ pub fn resolve(parsed: &ParsedWorkspace) -> Result<Workspace, Vec<Diagnostic>> {
     }
 }
 
+fn expanded_record_span(parsed: &ParsedWorkspace) -> Option<SourceSpan> {
+    parsed
+        .expanded_elements
+        .first()
+        .map(|record| record.span.clone())
+        .or_else(|| {
+            parsed
+                .expanded_relationships
+                .first()
+                .map(|record| record.span.clone())
+        })
+        .or_else(|| {
+            parsed
+                .correlations
+                .first()
+                .map(|record| record.span.clone())
+        })
+        .or_else(|| parsed.bindings.first().map(|record| record.span.clone()))
+        .or_else(|| {
+            parsed
+                .architecture_views
+                .first()
+                .map(|record| record.span.clone())
+        })
+}
+
 pub fn resolve_composition(
     composition: &crate::composition::ParsedComposition,
 ) -> Result<ComposedModel, Vec<Diagnostic>> {
@@ -203,7 +242,7 @@ pub fn resolve_composition(
                 declarations.insert(id.value.clone(), span.clone());
             }
         }
-        let symbols = unit
+        let mut symbols: HashMap<_, _> = unit
             .workspace
             .elements
             .iter()
@@ -214,6 +253,32 @@ pub fn resolve_composition(
                 )
             })
             .collect();
+        for (name, id) in expanded_symbols(&unit.workspace, workspace_id, &mut errors) {
+            if symbols.insert(name.clone(), id).is_some() {
+                errors.push(Diagnostic::error(
+                    DiagnosticCode::DuplicateIdentifier,
+                    format!("Identifier `{name}` is declared more than once."),
+                    unit.workspace
+                        .expanded_elements
+                        .iter()
+                        .find(|element| element.id.value == name)
+                        .map(|element| element.id.span.clone()),
+                ));
+            }
+        }
+        for correlation in &unit.workspace.correlations {
+            let id = ElementId(workspace_id.qualify(&correlation.id.value));
+            if symbols.insert(correlation.id.value.clone(), id).is_some() {
+                errors.push(Diagnostic::error(
+                    DiagnosticCode::DuplicateIdentifier,
+                    format!(
+                        "Identifier `{}` is declared more than once.",
+                        correlation.id.value
+                    ),
+                    Some(correlation.id.span.clone()),
+                ));
+            }
+        }
         elements_by_workspace.insert(unit.source_id.clone(), symbols);
     }
     if !errors.is_empty() {
@@ -347,6 +412,263 @@ pub fn resolve_composition(
             }
         }
 
+        for parsed_element in &unit.workspace.expanded_elements {
+            let declaration_path = parsed_element.parent.as_ref().map_or_else(
+                || parsed_element.id.value.clone(),
+                |parent| format!("{}.{}", parent.value, parsed_element.id.value),
+            );
+            let id = local_symbols[&declaration_path].clone();
+            let kind: ArchitectureElementKind = parsed_element.kind.into();
+            let definition_id = if parsed_element.name_is_reference {
+                resolve_composed_element(
+                    &parsed_element.name,
+                    local_symbols,
+                    external_symbols,
+                    &mut errors,
+                )
+            } else {
+                None
+            };
+            let parent_id = parsed_element.parent.as_ref().and_then(|parent| {
+                match local_symbols.get(&parent.value) {
+                    Some(id) => Some(id.clone()),
+                    None => {
+                        errors.push(unknown_reference(&parent.value, &parent.span));
+                        None
+                    }
+                }
+            });
+            let responsibilities = parsed_element
+                .responsibilities
+                .iter()
+                .filter_map(|claim| {
+                    resolve_composed_element(
+                        &claim.target,
+                        local_symbols,
+                        external_symbols,
+                        &mut errors,
+                    )
+                    .map(|target_id| Responsibility {
+                        role: claim.role.clone(),
+                        target_id,
+                        source: claim.span.clone(),
+                        target_source: claim.target.span.clone(),
+                    })
+                })
+                .collect();
+            workspace.architecture_elements.push(ArchitectureElement {
+                id,
+                kind,
+                name: parsed_element.name.value.clone(),
+                name_source: parsed_element.name.span.clone(),
+                definition_id,
+                definition_source: parsed_element
+                    .name_is_reference
+                    .then(|| parsed_element.name.span.clone()),
+                parent_id,
+                properties: parsed_element
+                    .properties
+                    .iter()
+                    .map(|property| {
+                        resolve_property(property, local_symbols, external_symbols, &mut errors)
+                    })
+                    .collect(),
+                stages: parsed_element
+                    .stages
+                    .iter()
+                    .map(|stage| MetadataValue {
+                        value: stage.value.clone(),
+                        kind: MetadataValueKind::Identifier,
+                        source: stage.span.clone(),
+                    })
+                    .collect(),
+                responsibilities,
+                source: parsed_element.span.clone(),
+            });
+        }
+
+        for parsed_relationship in &unit.workspace.expanded_relationships {
+            let source_id = resolve_scoped_composed_element(
+                &parsed_relationship.source,
+                parsed_relationship.scope.as_ref(),
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            let target_id = resolve_scoped_composed_element(
+                &parsed_relationship.target,
+                parsed_relationship.scope.as_ref(),
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            if let (Some(source_id), Some(target_id)) = (source_id, target_id) {
+                let id =
+                    parsed_relationship.id.as_ref().map_or_else(
+                        || {
+                            RelationshipId(workspace_id.qualify(&format!(
+                                "relationship@{}",
+                                parsed_relationship.span.start
+                            )))
+                        },
+                        |id| RelationshipId(workspace_id.qualify(&id.value)),
+                    );
+                workspace
+                    .architecture_relationships
+                    .push(ArchitectureRelationship {
+                        id,
+                        source_id,
+                        target_id,
+                        kind: parsed_relationship.kind.into(),
+                        description: parsed_relationship
+                            .description
+                            .as_ref()
+                            .map(|description| description.value.clone()),
+                        properties: parsed_relationship
+                            .properties
+                            .iter()
+                            .map(|property| {
+                                resolve_property(
+                                    property,
+                                    local_symbols,
+                                    external_symbols,
+                                    &mut errors,
+                                )
+                            })
+                            .collect(),
+                        source: parsed_relationship.span.clone(),
+                        source_endpoint: parsed_relationship.source.span.clone(),
+                        target_endpoint: parsed_relationship.target.span.clone(),
+                    });
+            }
+        }
+
+        for parsed_view in &unit.workspace.architecture_views {
+            let scope_id = parsed_view.scope.as_ref().and_then(|reference| {
+                resolve_composed_element(reference, local_symbols, external_symbols, &mut errors)
+            });
+            let environment_id = parsed_view.environment.as_ref().and_then(|reference| {
+                resolve_composed_element(reference, local_symbols, external_symbols, &mut errors)
+            });
+            let includes = parsed_view
+                .includes
+                .iter()
+                .filter_map(|reference| {
+                    resolve_composed_element(
+                        reference,
+                        local_symbols,
+                        external_symbols,
+                        &mut errors,
+                    )
+                })
+                .collect();
+            workspace
+                .architecture_views
+                .push(ArchitectureViewDefinition {
+                    kind: parsed_view.kind.into(),
+                    key: ViewKey(parsed_view.name.value.clone()),
+                    scope_id,
+                    scope_source: parsed_view.scope.as_ref().map(|value| value.span.clone()),
+                    environment_id,
+                    environment_source: parsed_view
+                        .environment
+                        .as_ref()
+                        .map(|value| value.span.clone()),
+                    stage: parsed_view.stage.as_ref().map(|stage| stage.value.clone()),
+                    stage_source: parsed_view.stage.as_ref().map(|stage| stage.span.clone()),
+                    includes,
+                    include_sources: parsed_view
+                        .includes
+                        .iter()
+                        .map(|value| value.span.clone())
+                        .collect(),
+                    include_all: parsed_view.include_all,
+                    layout_direction: parsed_view.layout_direction.clone(),
+                    source: parsed_view.span.clone(),
+                });
+        }
+
+        for binding in &unit.workspace.bindings {
+            let source_id = resolve_composed_element(
+                &binding.source,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            let capability_id = resolve_composed_element(
+                &binding.target,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            let environment_id = resolve_composed_element(
+                &binding.environment,
+                local_symbols,
+                external_symbols,
+                &mut errors,
+            );
+            if let (Some(source_id), Some(capability_id), Some(environment_id)) =
+                (source_id, capability_id, environment_id)
+            {
+                workspace.platform_bindings.push(PlatformBinding {
+                    source_id,
+                    stage: binding.stage.value.clone(),
+                    stage_source: binding.stage.span.clone(),
+                    capability_id,
+                    environment_id,
+                    evidence: binding.evidence.as_ref().map(|value| value.value.clone()),
+                    source: binding.span.clone(),
+                    source_endpoint: binding.source.span.clone(),
+                    capability_endpoint: binding.target.span.clone(),
+                    environment_endpoint: binding.environment.span.clone(),
+                });
+            }
+        }
+
+        for correlation in &unit.workspace.correlations {
+            let members = correlation
+                .members
+                .iter()
+                .filter_map(|member| {
+                    resolve_composed_element(member, local_symbols, external_symbols, &mut errors)
+                        .map(|id| (id, member.span.clone()))
+                })
+                .collect();
+            let responsibilities = correlation
+                .responsibilities
+                .iter()
+                .filter_map(|claim| {
+                    resolve_composed_element(
+                        &claim.target,
+                        local_symbols,
+                        external_symbols,
+                        &mut errors,
+                    )
+                    .map(|target_id| Responsibility {
+                        role: claim.role.clone(),
+                        target_id,
+                        source: claim.span.clone(),
+                        target_source: claim.target.span.clone(),
+                    })
+                })
+                .collect();
+            workspace.correlations.push(IdentityCorrelation {
+                id: ElementId(workspace_id.qualify(&correlation.id.value)),
+                consumer_workspace: workspace_id.clone(),
+                members,
+                description: correlation
+                    .description
+                    .as_ref()
+                    .map(|description| MetadataValue {
+                        value: description.value.clone(),
+                        kind: MetadataValueKind::String,
+                        source: description.span.clone(),
+                    }),
+                responsibilities,
+                source: correlation.span.clone(),
+            });
+        }
+
         workspaces.push(WorkspaceDefinition {
             id: workspace_id.clone(),
             name: unit.workspace.name.clone(),
@@ -372,17 +694,169 @@ pub fn resolve_composition(
     }
 }
 
+fn expanded_symbols(
+    parsed: &ParsedWorkspace,
+    workspace_id: &WorkspaceId,
+    errors: &mut Vec<Diagnostic>,
+) -> HashMap<String, ElementId> {
+    let mut symbols = HashMap::new();
+    let mut leaf_candidates = HashMap::<String, Vec<(ElementId, bool, SourceSpan)>>::new();
+    for element in &parsed.expanded_elements {
+        let path = element.parent.as_ref().map_or_else(
+            || element.id.value.clone(),
+            |parent| format!("{}.{}", parent.value, element.id.value),
+        );
+        let id = ElementId(workspace_id.qualify(&path));
+        if symbols.insert(path.clone(), id.clone()).is_some() {
+            errors.push(Diagnostic::error(
+                DiagnosticCode::DuplicateIdentifier,
+                format!("Identifier `{path}` is declared more than once."),
+                Some(element.id.span.clone()),
+            ));
+        }
+        leaf_candidates
+            .entry(element.id.value.clone())
+            .or_default()
+            .push((id, element.parent.is_none(), element.id.span.clone()));
+    }
+    for (name, candidates) in leaf_candidates {
+        let root = candidates.iter().find(|(_, is_root, _)| *is_root);
+        if let Some((id, _, _)) = root {
+            symbols.insert(name, id.clone());
+        } else if let [(id, _, _)] = candidates.as_slice() {
+            symbols.insert(name, id.clone());
+        }
+    }
+    symbols
+}
+
+fn resolve_property(
+    property: &crate::parser::ParsedProperty,
+    local: &HashMap<String, ElementId>,
+    external: Option<&HashMap<String, HashMap<String, ElementId>>>,
+    errors: &mut Vec<Diagnostic>,
+) -> ArchitectureProperty {
+    ArchitectureProperty {
+        name: property.name.clone(),
+        values: property
+            .values
+            .iter()
+            .map(|value| MetadataValue {
+                value: value.value.clone(),
+                kind: match value.kind {
+                    crate::parser::ParsedPropertyValueKind::String => MetadataValueKind::String,
+                    crate::parser::ParsedPropertyValueKind::Identifier => {
+                        MetadataValueKind::Identifier
+                    }
+                },
+                source: value.span.clone(),
+            })
+            .collect(),
+        references: property
+            .values
+            .iter()
+            .filter(|value| {
+                value.kind == crate::parser::ParsedPropertyValueKind::Identifier
+                    && matches!(
+                        property.name.as_str(),
+                        "owner"
+                            | "productOwner"
+                            | "businessOwner"
+                            | "technicalOwner"
+                            | "architect"
+                            | "businessTeam"
+                            | "technicalTeam"
+                            | "usesCapability"
+                            | "topic"
+                    )
+            })
+            .filter_map(|value| {
+                let reference = IdentifierRef {
+                    value: value.value.clone(),
+                    span: value.span.clone(),
+                };
+                resolve_composed_element(&reference, local, external, errors)
+                    .map(|id| (id, value.span.clone()))
+            })
+            .collect(),
+        source: property.span.clone(),
+    }
+}
+
+impl From<ParsedExpandedElementKind> for ArchitectureElementKind {
+    fn from(kind: ParsedExpandedElementKind) -> Self {
+        match kind {
+            ParsedExpandedElementKind::SoftwareSystem => Self::SoftwareSystem,
+            ParsedExpandedElementKind::Organization => Self::Organization,
+            ParsedExpandedElementKind::Team => Self::Team,
+            ParsedExpandedElementKind::Person => Self::Person,
+            ParsedExpandedElementKind::Actor => Self::Actor,
+            ParsedExpandedElementKind::Platform => Self::Platform,
+            ParsedExpandedElementKind::Container => Self::Container,
+            ParsedExpandedElementKind::Service => Self::Service,
+            ParsedExpandedElementKind::Datastore => Self::Datastore,
+            ParsedExpandedElementKind::Component => Self::Component,
+            ParsedExpandedElementKind::Api => Self::Api,
+            ParsedExpandedElementKind::BusinessProcess => Self::BusinessProcess,
+            ParsedExpandedElementKind::DeploymentEnvironment => Self::DeploymentEnvironment,
+            ParsedExpandedElementKind::DeploymentNode => Self::DeploymentNode,
+            ParsedExpandedElementKind::InfrastructureNode => Self::InfrastructureNode,
+            ParsedExpandedElementKind::ContainerInstance => Self::ContainerInstance,
+            ParsedExpandedElementKind::SoftwareSystemInstance => Self::SoftwareSystemInstance,
+            ParsedExpandedElementKind::Capability => Self::Capability,
+            ParsedExpandedElementKind::Environment => Self::Environment,
+            ParsedExpandedElementKind::Topic => Self::Topic,
+        }
+    }
+}
+
+impl From<ParsedExpandedRelationshipKind> for ArchitectureRelationshipKind {
+    fn from(kind: ParsedExpandedRelationshipKind) -> Self {
+        match kind {
+            ParsedExpandedRelationshipKind::PartOf => Self::PartOf,
+            ParsedExpandedRelationshipKind::DevelopedBy => Self::DevelopedBy,
+            ParsedExpandedRelationshipKind::OperatedBy => Self::OperatedBy,
+            ParsedExpandedRelationshipKind::ProvidedBy => Self::ProvidedBy,
+            ParsedExpandedRelationshipKind::Customer => Self::Customer,
+            ParsedExpandedRelationshipKind::BasedOn => Self::BasedOn,
+            ParsedExpandedRelationshipKind::SupportedBy => Self::SupportedBy,
+            ParsedExpandedRelationshipKind::Provides => Self::Provides,
+            ParsedExpandedRelationshipKind::Consumes => Self::Consumes,
+            ParsedExpandedRelationshipKind::Publishes => Self::Publishes,
+            ParsedExpandedRelationshipKind::Subscribes => Self::Subscribes,
+            ParsedExpandedRelationshipKind::DependsOn => Self::DependsOn,
+            ParsedExpandedRelationshipKind::UsesCapability => Self::UsesCapability,
+            ParsedExpandedRelationshipKind::RunsIn => Self::RunsIn,
+            ParsedExpandedRelationshipKind::Flow => Self::Flow,
+        }
+    }
+}
+
+impl From<ParsedViewKind> for ArchitectureViewKind {
+    fn from(kind: ParsedViewKind) -> Self {
+        match kind {
+            ParsedViewKind::Landscape => Self::Landscape,
+            ParsedViewKind::Containers => Self::Containers,
+            ParsedViewKind::Components => Self::Components,
+            ParsedViewKind::Apis => Self::Apis,
+            ParsedViewKind::Ownership => Self::Ownership,
+            ParsedViewKind::Deployment => Self::Deployment,
+            ParsedViewKind::PlatformCapabilities => Self::PlatformCapabilities,
+            ParsedViewKind::TechnicalDependencies => Self::TechnicalDependencies,
+        }
+    }
+}
+
 fn resolve_composed_element(
     reference: &IdentifierRef,
     local: &HashMap<String, ElementId>,
     external: Option<&HashMap<String, HashMap<String, ElementId>>>,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<ElementId> {
+    if let Some(id) = local.get(&reference.value) {
+        return Some(id.clone());
+    }
     if let Some((alias, member)) = reference.value.split_once('.') {
-        if member.contains('.') {
-            errors.push(unknown_reference(&reference.value, &reference.span));
-            return None;
-        }
         if let Some(symbols) = external.and_then(|aliases| aliases.get(alias)) {
             return match symbols.get(member) {
                 Some(id) => Some(id.clone()),
@@ -403,6 +877,22 @@ fn resolve_composed_element(
             }
         }
     }
+}
+
+fn resolve_scoped_composed_element(
+    reference: &IdentifierRef,
+    scope: Option<&IdentifierRef>,
+    local: &HashMap<String, ElementId>,
+    external: Option<&HashMap<String, HashMap<String, ElementId>>>,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<ElementId> {
+    if let Some(scope) = scope {
+        let relative = format!("{}.{}", scope.value, reference.value);
+        if let Some(id) = local.get(&relative) {
+            return Some(id.clone());
+        }
+    }
+    resolve_composed_element(reference, local, external, errors)
 }
 
 fn resolve_element(
@@ -450,6 +940,7 @@ mod tests {
         ordering = customer -> bs.orders "Places orders"
         order_status = customer -> bs.orders "Checks order status"
     }
+
     views { container bs.shop "main" { include customer bs.orders } }
 }"#,
         );
@@ -622,6 +1113,212 @@ mod tests {
                 .map(|element| &element.id)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn resolves_migration_corpus_with_source_owned_expanded_records_and_correlations() {
+        use crate::composition::{ParsedSource, SourceImport, assemble};
+
+        let sources = [
+            SourceFile::new(
+                "company",
+                "company.kontur",
+                include_str!("../../../examples/migration/company.kontur"),
+            ),
+            SourceFile::new(
+                "bookshop",
+                "bookshop.kontur",
+                include_str!("../../../examples/migration/bookshop.kontur"),
+            ),
+            SourceFile::new(
+                "platform",
+                "platform.kontur",
+                include_str!("../../../examples/migration/platform.kontur"),
+            ),
+        ];
+        let parsed = sources
+            .iter()
+            .map(|source| ParsedSource {
+                source_id: source.id.clone(),
+                workspace: parse(source).expect("migration source parses"),
+            })
+            .collect::<Vec<_>>();
+        let imports = parsed[0]
+            .workspace
+            .externals
+            .iter()
+            .zip(["bookshop", "platform"])
+            .map(|(declaration, target)| SourceImport {
+                importer: parsed[0].source_id.clone(),
+                declaration: declaration.clone(),
+                target: SourceId(target.into()),
+            })
+            .collect();
+        let composition = assemble(parsed[0].source_id.clone(), parsed, imports).unwrap();
+        let model = resolve_composition(&composition)
+            .expect("expanded references resolve without losing workspace ownership");
+        assert!(
+            crate::validate::validate_composition(&model).is_empty(),
+            "valid migration corpus should pass semantic validation: {:?}",
+            crate::validate::validate_composition(&model)
+        );
+
+        assert_eq!(model.workspaces.len(), 3);
+        assert_eq!(model.workspaces[0].id.0, "company");
+        assert_eq!(model.workspaces[1].id.0, "bookshop");
+        assert_eq!(model.workspaces[2].id.0, "platform");
+        let bookshop = &model.workspaces[1].workspace;
+        let system = bookshop
+            .architecture_elements
+            .iter()
+            .find(|element| element.id.0 == "bookshop#shop")
+            .unwrap();
+        assert_eq!(
+            system.kind,
+            crate::model::ArchitectureElementKind::SoftwareSystem
+        );
+        assert_eq!(system.name, "Bookshop");
+        let checkout = bookshop
+            .architecture_elements
+            .iter()
+            .find(|element| element.id.0 == "bookshop#shop.orders.checkout")
+            .unwrap();
+        assert_eq!(
+            checkout.parent_id.as_ref().unwrap().0,
+            "bookshop#shop.orders"
+        );
+        let order_service = bookshop
+            .architecture_elements
+            .iter()
+            .find(|element| element.id.0 == "bookshop#shop.orders")
+            .unwrap();
+        assert_eq!(
+            order_service.kind,
+            crate::model::ArchitectureElementKind::Service
+        );
+        assert!(order_service.properties.iter().any(|property| {
+            property.name == "technology"
+                && property.values[0].value == "Rust"
+                && property.values[0].kind == MetadataValueKind::String
+        }));
+        assert!(
+            bookshop
+                .architecture_relationships
+                .iter()
+                .any(|relationship| {
+                    relationship.source_id.0 == "bookshop#shop.orders"
+                        && relationship.target_id.0 == "bookshop#shop.database"
+                        && relationship.source_endpoint.source_id.0 == "bookshop"
+                })
+        );
+        assert_eq!(bookshop.architecture_views.len(), 8);
+        assert_eq!(bookshop.platform_bindings.len(), 3);
+        assert!(bookshop.architecture_views.iter().any(|view| {
+            view.kind == ArchitectureViewKind::Deployment
+                && view
+                    .environment_id
+                    .as_ref()
+                    .is_some_and(|id| id.0 == "bookshop#production")
+                && view.stage.as_deref() == Some("prod")
+        }));
+        assert!(bookshop.architecture_elements.iter().any(|element| {
+            element.kind == crate::model::ArchitectureElementKind::ContainerInstance
+                && element.source.source_id.0 == "bookshop"
+                && element
+                    .definition_id
+                    .as_ref()
+                    .is_some_and(|id| id.0 == "bookshop#shop.web")
+        }));
+
+        let company = &model.workspaces[0].workspace;
+        let correlation = &company.correlations[0];
+        assert_eq!(correlation.id.0, "company#bookshop_identity");
+        assert_eq!(correlation.consumer_workspace.0, "company");
+        assert_eq!(
+            correlation
+                .members
+                .iter()
+                .map(|(id, _)| id.0.as_str())
+                .collect::<Vec<_>>(),
+            ["bookshop#shop", "platform#shop"]
+        );
+        assert!(
+            company
+                .relationships
+                .iter()
+                .any(|relationship| { relationship.target_id == correlation.id })
+        );
+        assert!(
+            company
+                .relationships
+                .iter()
+                .all(|relationship| { relationship.source.source_id.0 == "company" })
+        );
+    }
+
+    #[test]
+    fn expanded_references_require_a_direct_import_alias() {
+        use crate::composition::{ParsedSource, SourceImport, assemble};
+
+        let main = SourceFile::new(
+            "main",
+            "main.kontur",
+            r#"workspace "Main" {
+    !external "middle.kontur" as middle
+    !impliedRelationships false
+    model { user = person "User" }
+    correlations { group = sameSystem middle.system, leaf.system }
+    views { landscape "main" {} }
+}"#,
+        );
+        let middle = SourceFile::new(
+            "middle",
+            "middle.kontur",
+            r#"workspace "Middle" {
+    !external "leaf.kontur" as leaf
+    !impliedRelationships false
+    model { system = system "System" }
+    views { landscape "middle" {} }
+}"#,
+        );
+        let leaf = SourceFile::new(
+            "leaf",
+            "leaf.kontur",
+            r#"workspace "Leaf" {
+    !impliedRelationships false
+    model { system = system "System" }
+    views { landscape "leaf" {} }
+}"#,
+        );
+        let units = [&main, &middle, &leaf]
+            .into_iter()
+            .map(|source| ParsedSource {
+                source_id: source.id.clone(),
+                workspace: parse(source).unwrap(),
+            })
+            .collect::<Vec<_>>();
+        let imports = vec![
+            SourceImport {
+                importer: main.id.clone(),
+                declaration: units[0].workspace.externals[0].clone(),
+                target: middle.id.clone(),
+            },
+            SourceImport {
+                importer: middle.id.clone(),
+                declaration: units[1].workspace.externals[0].clone(),
+                target: leaf.id.clone(),
+            },
+        ];
+        let composition = assemble(main.id.clone(), units, imports).unwrap();
+        let errors = resolve_composition(&composition).unwrap_err();
+        assert!(errors.iter().any(|error| {
+            error.code == DiagnosticCode::UnknownReference
+                && error.message.contains("`leaf`")
+                && error
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| span.source_id == main.id)
+        }));
     }
 
     #[test]

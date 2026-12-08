@@ -2,6 +2,7 @@ pub mod composition;
 pub mod diagnostic;
 pub mod model;
 pub mod parser;
+pub mod reconcile;
 pub mod resolve;
 pub mod source;
 pub mod validate;
@@ -83,6 +84,22 @@ mod tests {
     }
 
     #[test]
+    fn legacy_compiler_rejects_expanded_parsed_records_instead_of_dropping_them() {
+        let source = SourceFile::new(
+            "migration",
+            "bookshop.kontur",
+            include_str!("../../../examples/migration/bookshop.kontur"),
+        );
+        let errors = compile_view(&source, &ViewKey("containers".into())).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == DiagnosticCode::UnsupportedFeature),
+            "expanded DSL must not be compiled as a partial legacy model: {errors:?}"
+        );
+    }
+
+    #[test]
     fn single_view_facade_preserves_the_declared_view_identity_and_sources() {
         let source = SourceFile::new("example", "workspace.dsl", EXAMPLE);
         let explicit = compile_view(&source, &ViewKey("orders-payments".into())).unwrap();
@@ -117,7 +134,9 @@ mod tests {
             assert!(
                 errors.iter().any(|error| matches!(
                     error.code,
-                    DiagnosticCode::Syntax | DiagnosticCode::UnsupportedFeature
+                    DiagnosticCode::Syntax
+                        | DiagnosticCode::UnsupportedFeature
+                        | DiagnosticCode::ViewNotFound
                 )),
                 "expected a subset diagnostic, got {errors:?}"
             );

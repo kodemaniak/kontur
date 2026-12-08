@@ -1,7 +1,7 @@
-import { parsePreviewJson, type PreviewResult } from './contract';
+import { expandedResultLocations, parsePreviewJson, type PreviewResult } from './contract';
 
 export type PreviewServiceResponse = {
-  schemaVersion: 2;
+  schemaVersion: 3;
   revision: number;
   entryUri: string;
   result: PreviewResult;
@@ -10,7 +10,11 @@ export type PreviewServiceResponse = {
 
 export function parsePreviewResponse(
   text: string,
-  expected: { revision: number; entryUri: string },
+  expected: {
+    revision: number;
+    entryUri: string;
+    selection?: { viewKey: string; parameters: Record<string, string> } | null;
+  },
 ): PreviewServiceResponse {
   let value: unknown;
   try {
@@ -27,7 +31,7 @@ export function parsePreviewResponse(
   if (Object.keys(envelope).length !== keys.length || keys.some((key) => !(key in envelope))) {
     throw new TypeError('Invalid service response shape.');
   }
-  if (envelope.schemaVersion !== 2) throw new TypeError('Unsupported service protocol version.');
+  if (envelope.schemaVersion !== 3) throw new TypeError('Unsupported service protocol version.');
   if (typeof envelope.revision !== 'number' || !Number.isSafeInteger(envelope.revision) || envelope.revision < 1) {
     throw new TypeError('Service response revision must be a positive safe integer.');
   }
@@ -71,10 +75,13 @@ export function parsePreviewResponse(
   }
 
   const result = parsePreviewJson(JSON.stringify(envelope.result));
-  const locations = result.status === 'ok'
-    ? [...result.view.elements, ...result.view.boundaries, ...result.view.relationships]
-      .map((item) => item.source)
-    : result.diagnostics.flatMap((diagnostic) => [diagnostic.location, ...(diagnostic.related ?? []).map((related) => related.location)]);
+  if (expected.selection && result.schemaVersion === 5
+    && (result.selection.viewKey !== expected.selection.viewKey
+      || Object.entries(expected.selection.parameters).some(([key, parameter]) =>
+        result.selection.parameters[key as 'environment' | 'stage'] !== parameter))) {
+    throw new TypeError('Service response selection does not match the request.');
+  }
+  const locations = expandedResultLocations(result);
   for (const location of locations) {
     if (location && !loadedPaths.has(location.file)) {
       throw new TypeError('Preview source location has no loaded dependency mapping.');
@@ -82,7 +89,7 @@ export function parsePreviewResponse(
   }
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     revision: envelope.revision,
     entryUri: envelope.entryUri,
     result,

@@ -7,11 +7,11 @@ Specify the document-bound VS Code preview command, unsaved snapshot scheduling,
 ## Requirements
 
 ### Requirement: Document-bound preview command
-The extension SHALL register `kontur.openPreview` with title `Kontur: Open Preview` for an active existing local `.dsl` or `.kontur` document. It SHALL open one preview beside it and bind the session to its entry URI, not its editor tab lifetime. Repeating the command for the entry SHALL reveal/reuse it without another process. Explicitly opening another supported entry SHALL replace the session and clear prior presentation; focus changes and source navigation SHALL NOT retarget it. Closing an editor SHALL NOT close the preview. Unsupported inputs SHALL explain requirements without spawning Rust. Source files SHALL NOT be modified.
+The extension SHALL register `kontur.openPreview` with title `Kontur: Open Preview` for an active existing local `.dsl` or `.kontur` document. It SHALL open one preview beside it and bind the session to its entry URI, not its editor tab lifetime. Repeating the command for the entry SHALL reveal/reuse it without another process. Explicitly opening another supported entry SHALL replace the session and clear prior presentation; focus changes and source navigation SHALL NOT retarget it. Closing an editor SHALL NOT close the preview. The preview SHALL expose the entry's view selections and applicable parameters, initially choose the first declared view, compile through Rust, and preserve the chosen stable key and parameter tuple while valid. If that selection disappears or becomes invalid, it SHALL retain the last diagram as stale, report the diagnostic and offer explicit available choices without an automatic fallback. Unsupported inputs SHALL explain requirements without spawning Rust. Source files SHALL NOT be modified.
 
 #### Scenario: Open beside the selected source
 - **WHEN** Open Preview is invoked on a supported entry
-- **THEN** its main workspace's sole view appears beside it and repeated invocation reuses the session
+- **THEN** its selected valid view appears beside it and repeated invocation reuses the session
 
 #### Scenario: Focus is not document selection
 - **WHEN** focus moves to an external source or the webview
@@ -24,6 +24,14 @@ The extension SHALL register `kontur.openPreview` with title `Kontur: Open Previ
 #### Scenario: Editor closure retains the preview
 - **WHEN** the entry or dependency editor closes
 - **THEN** the preview remains and a fresh revision uses remaining buffers with disk fallback
+
+#### Scenario: Select another declared view
+- **WHEN** the user selects another valid view or one of its applicable parameters
+- **THEN** the Rust-backed preview updates to that projection without modifying source files or retargeting the entry session
+
+#### Scenario: Selected view is removed by an edit
+- **WHEN** an unsaved edit removes or invalidates the selected view
+- **THEN** the preview reports the current diagnostic and does not display a different view as though it were the requested one
 
 ### Requirement: Unsaved snapshot updates with bounded pending work
 The extension SHALL capture immutable open local `.dsl`/`.kontur` document text snapshots and trusted allowed roots for each request. Entry/dependency edits SHALL immediately invalidate the composition revision, debounce compilation without requiring save and preserve at most one in-flight request plus the newest pending snapshot. While discovery is unsettled, supported document changes SHALL conservatively invalidate potentially affected requests; after discovery, unrelated documents SHALL NOT trigger compilation. Buffer snapshots SHALL take precedence over disk events. Snapshot capture and relevant document-version checks SHALL prevent edits made during dependency discovery from being lost.
@@ -41,7 +49,7 @@ The extension SHALL capture immutable open local `.dsl`/`.kontur` document text 
 - **THEN** compilation uses that buffer and any subsequent relevant edit supersedes the in-flight result
 
 ### Requirement: Newest revision controls visible output
-The extension SHALL correlate responses to the active session, document URI and requested revision, and discard superseded responses. The presenter SHALL invalidate pending renders on newer updates or host failures and check render generation before committing an SVG. A response that was current when sent but obsolete after an unsent newer edit SHALL NOT be accepted. Old successes and errors SHALL NOT overwrite the current session's status or diagram.
+The extension SHALL correlate responses to the active session, entry URI, revision and requested view/parameter tuple. Source edits and view/parameter changes SHALL increment the same monotonic revision, immediately mark existing output pending/stale, invalidate older renders and coalesce bounded pending requests. Only matching current results SHALL commit. The presenter SHALL check revision, selection and render generation before committing an SVG; unsent newer edits/selections and host failures SHALL invalidate in-flight results. Old successes/errors SHALL not change current diagram, selection or status.
 
 #### Scenario: Older valid result arrives before a newer invalid request is sent
 - **WHEN** an edit creates a newer document revision while a previous valid compilation is still running
@@ -51,8 +59,12 @@ The extension SHALL correlate responses to the active session, document URI and 
 - **WHEN** an older Mermaid render completes after a newer result or host failure has been received
 - **THEN** it does not replace the diagram or clear the newer status
 
+#### Scenario: Selection changes while rendering
+- **WHEN** view A is rendering and the user selects view B or changes a parameter
+- **THEN** the revision increments and A cannot commit as B, even when source text is unchanged
+
 ### Requirement: Webview readiness and session restoration
-The extension SHALL initialize the HTML shell once and deliver updates through validated messages. It SHALL wait for a webview-ready message before delivering presentation state and restore the session's last-valid diagram, current pending/error status and viewport when the webview is recreated within the same open panel. Hiding the preview SHALL NOT dispose its session. Closing/replacing the session SHALL NOT leak its diagram into another document. Persistence across VS Code restarts SHALL NOT be required.
+The extension SHALL initialize the HTML shell once, exchange validated messages after webview readiness, and restore the active requested selection, last-rendered selection/result, viewport and current pending/error state when the same panel is recreated. Hidden panels SHALL retain their sessions; closed/replaced sessions SHALL not leak prior state. A stale result for an older selection SHALL stay labeled as that older selection and SHALL not navigate using outdated source maps. Within-session restoration SHALL not fit an already restored viewport. Persistence across VS Code restarts SHALL NOT be required.
 
 #### Scenario: Initial compilation beats webview startup
 - **WHEN** Rust finishes before the webview announces readiness
@@ -61,6 +73,10 @@ The extension SHALL initialize the HTML shell once and deliver updates through v
 #### Scenario: Hidden stale preview is revealed
 - **WHEN** a valid zoomed/panned preview encounters an error and is then hidden and revealed
 - **THEN** the prior valid diagram and viewport are restored with the current stale/error indication rather than an empty or apparently current diagram
+
+#### Scenario: Restore during a pending view change
+- **WHEN** view B is requested but the last rendered result is view A during recreation
+- **THEN** B remains requested and A is shown only as stale A until a current B result fits and replaces it
 
 ### Requirement: Managed native-process lifecycle
 The extension SHALL start exactly one bundled `kontur preview-service` per session using an argument array and no shell. It SHALL retain the 30-second response deadline and bounded 64 KiB stderr while draining streams. Spawn, exit, timeout and protocol failures SHALL stop the child, show actionable errors and retain last-valid output as stale. Repeating Open Preview for the entry after failure SHALL explicitly restart once using latest snapshots, without a restart loop. Panel disposal, session replacement and extension deactivation SHALL cancel work, timers, watchers/listeners and terminate the child within a bounded period; editor closure alone SHALL NOT dispose it. Disposed callbacks SHALL have no effect.

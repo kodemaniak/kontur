@@ -7,7 +7,7 @@ Specify safe, revision-correct navigation and highlighting between visible items
 ## Requirements
 
 ### Requirement: Deliberate navigation from diagram to source
-The VS Code preview SHALL map each current person, container and software-system boundary to its original declaration using stable ID, source range and the compilation's loaded-source URI mapping. Single click SHALL select/highlight without editor movement. Double-click or Enter SHALL open/select the declaration in its actual source document without retargeting the entry workspace. Relationship edges SHALL remain non-navigable. Webview requests SHALL contain only stable ID and rendered revision; the host SHALL NOT accept a source path or range from the webview. Malformed, unknown-ID or non-current requests SHALL be ignored. Asynchronous document opening SHALL recheck session, revision and source freshness before selecting a range.
+The preview SHALL map each current visible element and boundary to the declaration it represents using host-owned stable target IDs, source ranges and the current compilation's permitted loaded-source URI map. Single click SHALL select/show details without editor movement; double-click or Enter SHALL open/select that declaration without retargeting the entry. APIs, components, capabilities, environments, topics, organization elements and deployment nodes SHALL use their own declarations. Deployment instances SHALL use their instance declaration, with their referenced definition independently available in details. Correlated logical systems SHALL use the consumer correlation declaration, with every member declaration and claim occurrence separately available in details. All relationship edges SHALL remain non-navigable; derived-edge evidence SHALL be exposed in selected endpoint details rather than assigned an invented declaration. Webview requests SHALL carry only a mapped target ID and rendered revision, never paths/ranges. The host SHALL reject malformed, unknown, non-current or unmapped targets and recheck session, revision and source freshness after asynchronous opening. Diagram and detail navigation SHALL use the existing Unicode-scalar-to-UTF-16 conversion and permitted-source checks. Pending/stale output SHALL disable all its navigation targets, including details.
 
 #### Scenario: Double-click reveals a visible element declaration
 - **WHEN** a current visible person, container or system boundary is double-clicked
@@ -32,6 +32,22 @@ The VS Code preview SHALL map each current person, container and software-system
 #### Scenario: Result becomes obsolete during document opening
 - **WHEN** navigation starts opening an external document but its source changes or the session is replaced before opening completes
 - **THEN** the obsolete callback does not select an outdated range or act on the replacement session
+
+#### Scenario: Deployment instance and definition have distinct targets
+- **WHEN** an instance is activated and then its definition link is activated in details
+- **THEN** the first opens the instance declaration and the second opens its referenced definition using separately validated targets
+
+#### Scenario: Correlated node has no arbitrary preferred member
+- **WHEN** a logical system is activated
+- **THEN** navigation opens the consumer correlation assertion, and details offer every member declaration and claim occurrence individually
+
+#### Scenario: Derived relationship exposes evidence without invented source
+- **WHEN** a selected endpoint's details show its incident derived relationships
+- **THEN** contributing claim/relationship source occurrences are available individually, while activating the diagram edge does not navigate
+
+#### Scenario: Stale details cannot navigate
+- **WHEN** an edit or selection change makes an open detail view stale
+- **THEN** its claim, member, definition and evidence targets cannot navigate until replaced by current mappings
 
 ### Requirement: Editor cursor highlights the corresponding visible item
 With a current valid result, cursor positions in any loaded participating source editor SHALL map to visible element/boundary ranges from that same source and send the matching stable ID without rerendering or changing editor state. The narrowest containing range SHALL win. Positions outside visible declarations, including unrelated documents, SHALL clear source-driven highlighting. Omitted elements SHALL NOT be highlighted.

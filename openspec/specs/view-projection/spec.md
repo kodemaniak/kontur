@@ -46,3 +46,40 @@ Projection SHALL include each declared relationship exactly once if and only if 
 #### Scenario: Relationship declared by a dependency
 - **WHEN** an imported workspace declares a relationship whose two endpoints are explicitly selected by the main view
 - **THEN** projection includes that relationship once with its external owner and source, alongside applicable main-workspace relationships
+
+### Requirement: Project all supported architecture views from validated semantics
+The core SHALL expose a typed projection entry point that accepts a validated workspace/composition and an explicit view selection with its supported parameters, and returns a renderer-independent projection or source-located diagnostics with no partial result. It SHALL support `landscape`, `containers`, `components`, `apis`, `ownership`, `deployment`, `platformCapabilities`, and `technicalDependencies`. Projection SHALL own view membership and semantic edge derivation, preserve stable element/relationship/workspace identities and source provenance, and leave the complete model unchanged. It SHALL NOT emit Mermaid syntax, calculate renderer geometry, infer identity correlations, or resolve claim conflicts.
+
+#### Scenario: Project every declared view kind
+- **WHEN** a validated workspace declares each of the eight supported view kinds
+- **THEN** each explicit selection returns the corresponding typed projection with expected members and relationships
+
+#### Scenario: Apply deployment environment and stage
+- **WHEN** deployment or technical projection is requested with an explicit declared environment or stage
+- **THEN** the projection includes only the members and bindings selected by those parameters
+
+#### Scenario: Unknown view or parameter
+- **WHEN** a caller requests an absent view or invalid scope/parameter
+- **THEN** projection returns a diagnostic and no successful partial projection
+
+#### Scenario: Projection preserves composition sources
+- **WHEN** an entry view projects elements and relationships from directly imported workspaces
+- **THEN** each projected record retains its original workspace identity and source location without adding workspace boxes
+
+### Requirement: Correlated projections preserve logical and source identity
+A consumer's projection SHALL remap selected correlated systems to their named logical node/boundary, preserve all original member IDs/locations and relationship evidence, and retain child source parentage separately from projected boundary mapping. It SHALL not add unselected children merely because systems are correlated. Logical nodes SHALL expose every member declaration plus the correlation assertion. Distinct parallel source relationships and remapped self-edges SHALL remain represented with their original endpoints. Conflicting singular fields SHALL use an explicit conflict indication rather than an arbitrary preferred value; the group identifier SHALL be the fallback name when no single agreed name exists.
+
+#### Scenario: Render a correlated boundary
+- **WHEN** selected containers belong to two systems correlated by the entry consumer
+- **THEN** one logical system boundary contains those selected containers while their source IDs, parent IDs, relationships and all declaration locations remain available
+
+### Requirement: Preserve the migrated view behavior baseline
+For automatic/wildcard views and generated per-system/API choices, Rust SHALL reproduce the behavior captured from the former Playground in retained fixtures and examples. All eight views SHALL retain their documented scope, environment, stage, API participant, topic filtering, derived-edge and deployment-instance behavior. The known component-scope limitation SHALL remain documented for this migration; unrelated view refinements SHALL be deferred. Existing explicit Rust container include-list behavior SHALL remain available separately. Correlation remapping SHALL use explicit consumer-local logical identities, never implicit namespace/name merging.
+
+#### Scenario: Compare all eight view types
+- **WHEN** Rust projects the retained migration examples and selections
+- **THEN** selected source members, derived edges, grouping, labels and parameter effects match the captured behavior except documented syntax/import/correlation adaptations
+
+#### Scenario: Component scope remains a documented limitation
+- **WHEN** the migrated component projection preserves the former baseline's scope behavior
+- **THEN** migration tests document that behavior rather than silently making an unrelated scope refinement

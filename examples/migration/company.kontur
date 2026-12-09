@@ -1,0 +1,29 @@
+workspace "Company" {
+    namespace "demo.company"
+    !external "bookshop.kontur" as shop
+    !external "platform.kontur" as platform
+    !impliedRelationships false
+
+    model {
+        customer = person "Customer"
+        order_request = customer -> bookshop_identity "Places an order"
+    }
+
+    correlations {
+        bookshop_identity = sameSystem shop.shop, platform.shop {
+            description "The customer-facing Bookshop and platform-owned Bookshop are one logical service."
+            businessOwner customer
+        }
+    }
+
+    views {
+        landscape "Company landscape" { autoLayout lr }
+        containers "Bookshop containers" { scope shop.shop autoLayout rl }
+        components "Order components" { scope shop.shop.orders autoLayout tb }
+        apis "Bookshop APIs" { scope shop.ordersApi autoLayout bt }
+        ownership "Ownership" { autoLayout tb }
+        deployment "Production deployment" { environment shop.production stage prod scope shop.shop autoLayout lr }
+        platformCapabilities "Platform capabilities" { stage prod scope shop.core autoLayout lr }
+        technicalDependencies "Technical dependencies" { stage dev scope shop.core autoLayout rl }
+    }
+}

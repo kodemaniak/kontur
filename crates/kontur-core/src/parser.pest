@@ -1,11 +1,11 @@
-workspace = { SOI ~ line_ends* ~ "workspace" ~ quoted_string ~ "{" ~ line_ends* ~ (header_item ~ line_ends*)* ~ model_block ~ line_ends* ~ views_block ~ line_ends* ~ "}" ~ line_ends* ~ EOI }
+workspace = { SOI ~ line_ends* ~ "workspace" ~ quoted_string ~ "{" ~ line_ends* ~ (header_item ~ line_ends*)* ~ model_block ~ line_ends* ~ bindings_block? ~ line_ends* ~ correlations_block? ~ line_ends* ~ views_block ~ line_ends* ~ "}" ~ line_ends* ~ EOI }
 header_item = _{ namespace_decl | implied_directive | external_decl }
 namespace_decl = { "namespace" ~ quoted_string }
 implied_directive = { "!impliedRelationships" ~ "false" }
 external_decl = { "!external" ~ quoted_string ~ "as" ~ identifier }
 
 model_block = { "model" ~ "{" ~ line_ends* ~ (model_item ~ (line_ends+ ~ model_item)*)? ~ line_ends* ~ "}" }
-model_item = { person_decl | software_system_decl | relationship_decl }
+model_item = { person_decl | software_system_decl | relationship_decl | expanded_element_decl | expanded_relationship }
 person_decl = { identifier ~ "=" ~ "person" ~ quoted_string ~ quoted_string? }
 software_system_decl = { identifier ~ "=" ~ "softwareSystem" ~ quoted_string ~ quoted_string? ~ "{" ~ line_ends* ~ (container_decl ~ (line_ends+ ~ container_decl)*)? ~ line_ends* ~ "}" }
 container_decl = { identifier ~ "=" ~ "container" ~ quoted_string ~ quoted_string? ~ quoted_string? ~ tags_block? }
@@ -13,14 +13,56 @@ tags_block = { "{" ~ line_ends* ~ tag_stmt ~ line_ends* ~ "}" }
 tag_stmt = { "tags" ~ quoted_string }
 relationship_decl = { identifier ~ "=" ~ element_reference ~ "->" ~ element_reference ~ quoted_string ~ quoted_string? }
 
-views_block = { "views" ~ "{" ~ line_ends* ~ container_view ~ line_ends* ~ "}" }
+expanded_element_decl = { expanded_assignment_element | expanded_type_first_element }
+expanded_assignment_element = { identifier ~ "=" ~ expanded_element_kind ~ element_name ~ expanded_element_body? }
+expanded_type_first_element = { expanded_element_kind ~ identifier ~ element_name ~ expanded_element_body? }
+expanded_element_kind = @{ "softwareSystemInstance" | "containerInstance" | "deploymentEnvironment" | "infrastructureNode" | "deploymentNode" | "businessProcess" | "softwareSystem" | "organization" | "capability" | "environment" | "datastore" | "component" | "container" | "service" | "platform" | "system" | "person" | "actor" | "team" | "api" | "topic" }
+element_name = { quoted_string | element_reference }
+expanded_element_body = { "{" ~ line_ends* ~ (expanded_element_item ~ line_ends*)* ~ "}" }
+expanded_element_item = { expanded_element_decl | expanded_relationship | stages_decl | responsibilities_block | property_stmt }
+stages_decl = { "stages" ~ identifier ~ ("," ~ identifier)* }
+responsibilities_block = { "responsibilities" ~ "{" ~ line_ends* ~ (responsibility_stmt ~ line_ends*)* ~ "}" }
+responsibility_stmt = { responsibility_role ~ identifier }
+property_stmt = { contract_property | property_key ~ property_value ~ ("," ~ property_value)* }
+contract_property = { "contract" ~ property_value ~ property_value }
+property_key = @{ "description" | "technology" | "protocol" | "style" | "interaction" | "lifecycle" | "contract" | "external" | "kind" | "url" | "email" | "mode" | "owner" | "productOwner" | "businessOwner" | "technicalOwner" | "architect" | "businessTeam" | "technicalTeam" | "usesCapability" | "topic" | "topics" | "produces" | "consumes" | "tags" | "operations" | "source" }
+property_value = { quoted_string | element_reference }
+expanded_relationship = { (identifier ~ "=")? ~ element_reference ~ expanded_relationship_kind ~ element_reference ~ quoted_string? ~ relationship_body? }
+expanded_relationship_kind = @{ "partOf" | "developedBy" | "operatedBy" | "providedBy" | "customer" | "basedOn" | "supportedBy" | "provides" | "consumes" | "publishes" | "subscribes" | "dependsOn" | "usesCapability" | "runsIn" | "->" }
+relationship_body = { "{" ~ line_ends* ~ (relationship_property ~ line_ends*)* ~ "}" }
+relationship_property = { property_key ~ property_value ~ ("," ~ property_value)* }
+
+bindings_block = { "bindings" ~ "{" ~ line_ends* ~ (binding_decl ~ line_ends*)* ~ "}" }
+binding_decl = { element_reference ~ "@" ~ identifier ~ "uses" ~ element_reference ~ "@" ~ element_reference ~ ("source" ~ quoted_string)? }
+
+correlations_block = { "correlations" ~ "{" ~ line_ends* ~ (correlation_decl ~ (line_ends+ ~ correlation_decl)*)? ~ line_ends* ~ "}" }
+correlation_decl = { identifier ~ "=" ~ "sameSystem" ~ correlation_member ~ ("," ~ correlation_member)* ~ correlation_body? }
+correlation_member = { element_reference }
+correlation_body = { "{" ~ line_ends* ~ (correlation_property ~ line_ends*)* ~ "}" }
+correlation_property = { correlation_description | correlation_responsibility }
+correlation_description = { "description" ~ quoted_string }
+correlation_responsibility = { responsibility_role ~ identifier }
+responsibility_role = @{ "owner" | "productOwner" | "businessOwner" | "technicalOwner" | "architect" | "businessTeam" | "technicalTeam" }
+
+views_block = { "views" ~ "{" ~ line_ends* ~ ((container_view | expanded_view) ~ line_ends*)* ~ "}" }
 container_view = { "container" ~ element_reference ~ quoted_string ~ "{" ~ line_ends* ~ (view_item ~ (line_ends+ ~ view_item)*)? ~ line_ends* ~ "}" }
 view_item = { include_stmt | auto_layout }
 include_stmt = ${ "include" ~ HSPACE+ ~ element_reference ~ (HSPACE+ ~ element_reference)* }
 auto_layout = { "autoLayout" ~ "lr" }
 
+expanded_view = { expanded_view_kind ~ quoted_string ~ expanded_view_body? }
+expanded_view_kind = @{ "platformCapabilities" | "technicalDependencies" | "containers" | "components" | "landscape" | "ownership" | "deployment" | "apis" }
+expanded_view_body = { "{" ~ line_ends* ~ (expanded_view_property ~ line_ends*)* ~ "}" }
+expanded_view_property = { expanded_scope | expanded_environment | expanded_stage | expanded_include | expanded_layout }
+expanded_scope = { "scope" ~ element_reference }
+expanded_environment = { "environment" ~ element_reference }
+expanded_stage = { "stage" ~ identifier }
+expanded_include = { "include" ~ ("*" | element_reference ~ (HSPACE+ ~ element_reference)*) }
+expanded_layout = { "autoLayout" ~ layout_direction }
+layout_direction = @{ "lr" | "rl" | "tb" | "bt" }
+
 identifier = @{ (ASCII_ALPHANUMERIC | "_")+ }
-element_reference = @{ identifier ~ ("." ~ identifier)? }
+element_reference = @{ identifier ~ ("." ~ identifier)* }
 quoted_string = @{ "\"" ~ ("\\" ~ ("\\" | "\"") | !("\"" | "\\" | NEWLINE) ~ ANY)* ~ "\"" }
 line_ends = _{ HSPACE* ~ line_comment? ~ NEWLINE }
 line_comment = _{ "//" ~ (!NEWLINE ~ ANY)* }

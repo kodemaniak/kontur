@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, sort_diagnostics};
-use crate::model::{ComposedModel, ElementId, ElementKind, ViewKey, Workspace};
+use crate::model::{
+    ArchitectureElement, ArchitectureElementKind, ArchitectureRelationshipKind,
+    ArchitectureViewKind, ComposedModel, ElementId, ElementKind, ViewKey, Workspace, WorkspaceId,
+};
 use crate::source::SourceSpan;
 
 pub fn validate(workspace: &Workspace) -> Vec<Diagnostic> {
@@ -10,7 +13,48 @@ pub fn validate(workspace: &Workspace) -> Vec<Diagnostic> {
         .iter()
         .map(|element| element.id.clone())
         .collect();
-    validate_with_references(workspace, &HashMap::new(), &visible)
+    let mut errors = validate_with_references(workspace, &HashMap::new(), &visible);
+    if let Some(source) = workspace
+        .architecture_elements
+        .first()
+        .map(|element| element.source.clone())
+        .or_else(|| {
+            workspace
+                .architecture_relationships
+                .first()
+                .map(|edge| edge.source.clone())
+        })
+        .or_else(|| {
+            workspace
+                .architecture_views
+                .first()
+                .map(|view| view.source.clone())
+        })
+        .or_else(|| {
+            workspace
+                .correlations
+                .first()
+                .map(|item| item.source.clone())
+        })
+    {
+        let id = WorkspaceId("single-workspace".into());
+        errors.extend(validate_architecture_composition_inner(
+            &ComposedModel {
+                main_workspace: id.clone(),
+                workspaces: vec![crate::model::WorkspaceDefinition {
+                    id,
+                    name: "single workspace".into(),
+                    namespace: None,
+                    name_source: source,
+                    workspace: workspace.clone(),
+                }],
+                imports: Vec::new(),
+            },
+            false,
+        ));
+    }
+    sort_diagnostics(&mut errors);
+    errors
 }
 
 fn validate_with_references(
@@ -232,6 +276,46 @@ pub fn validate_composition(model: &ComposedModel) -> Vec<Diagnostic> {
                 ));
             }
         }
+        for element in &workspace.workspace.architecture_elements {
+            let kind = match element.kind {
+                ArchitectureElementKind::Person | ArchitectureElementKind::Actor => {
+                    ElementKind::Person
+                }
+                ArchitectureElementKind::SoftwareSystem | ArchitectureElementKind::Platform => {
+                    ElementKind::SoftwareSystem
+                }
+                _ => ElementKind::Container,
+            };
+            if let Some((_, _, first)) = elements.insert(
+                element.id.clone(),
+                (workspace.id.clone(), kind, element.source.clone()),
+            ) {
+                errors.push(
+                    semantic("An element identity is duplicated.", &element.source)
+                        .with_related("First declaration is here.", first),
+                );
+            }
+        }
+        for relationship in &workspace.workspace.architecture_relationships {
+            if !relationship.id.0.starts_with(&prefix)
+                || relationship.id.0[prefix.len()..].is_empty()
+            {
+                errors.push(semantic(
+                    "An architecture relationship identity does not belong to its declaring workspace.",
+                    &relationship.source,
+                ));
+            }
+        }
+        for correlation in &workspace.workspace.correlations {
+            elements.insert(
+                correlation.id.clone(),
+                (
+                    workspace.id.clone(),
+                    ElementKind::SoftwareSystem,
+                    correlation.source.clone(),
+                ),
+            );
+        }
     }
     let mut aliases = HashMap::<(&crate::model::WorkspaceId, &str), SourceSpan>::new();
     let mut direct_targets =
@@ -273,6 +357,20 @@ pub fn validate_composition(model: &ComposedModel) -> Vec<Diagnostic> {
             .map(|element| element.id.clone())
             .collect::<HashSet<_>>();
         let mut visible = local.clone();
+        visible.extend(
+            workspace
+                .workspace
+                .architecture_elements
+                .iter()
+                .map(|element| element.id.clone()),
+        );
+        visible.extend(
+            workspace
+                .workspace
+                .correlations
+                .iter()
+                .map(|correlation| correlation.id.clone()),
+        );
         for target in direct_targets.get(&workspace.id).into_iter().flatten() {
             visible.extend(
                 elements
@@ -293,8 +391,608 @@ pub fn validate_composition(model: &ComposedModel) -> Vec<Diagnostic> {
         ));
     }
 
+    errors.extend(validate_architecture_composition(model));
+
     sort_diagnostics(&mut errors);
     errors
+}
+
+fn validate_architecture_composition(model: &ComposedModel) -> Vec<Diagnostic> {
+    validate_architecture_composition_inner(model, true)
+}
+
+fn validate_architecture_composition_inner(
+    model: &ComposedModel,
+    check_workspace_ownership: bool,
+) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let mut elements =
+        HashMap::<ElementId, (WorkspaceId, ArchitectureElementKind, SourceSpan)>::new();
+    for workspace in &model.workspaces {
+        let prefix = format!("{}#", workspace.id.0);
+        for element in &workspace.workspace.architecture_elements {
+            if check_workspace_ownership
+                && (!element.id.0.starts_with(&prefix) || element.id.0[prefix.len()..].is_empty())
+            {
+                errors.push(semantic(
+                    "An architecture element identity does not belong to its declaring workspace.",
+                    &element.source,
+                ));
+            }
+            if let Some((_, _, first)) = elements.insert(
+                element.id.clone(),
+                (workspace.id.clone(), element.kind, element.source.clone()),
+            ) {
+                errors.push(
+                    semantic(
+                        "An architecture element identity is duplicated.",
+                        &element.source,
+                    )
+                    .with_related("First declaration is here.", first),
+                );
+            }
+        }
+        for element in &workspace.workspace.elements {
+            let kind = match element.kind {
+                ElementKind::Person => ArchitectureElementKind::Person,
+                ElementKind::SoftwareSystem => ArchitectureElementKind::SoftwareSystem,
+                ElementKind::Container => ArchitectureElementKind::Container,
+            };
+            elements.insert(
+                element.id.clone(),
+                (workspace.id.clone(), kind, element.source.clone()),
+            );
+        }
+    }
+    for workspace in &model.workspaces {
+        for correlation in &workspace.workspace.correlations {
+            if let Some((_, _, first)) = elements.insert(
+                correlation.id.clone(),
+                (
+                    workspace.id.clone(),
+                    ArchitectureElementKind::SoftwareSystem,
+                    correlation.source.clone(),
+                ),
+            ) {
+                errors.push(
+                    semantic("A correlation identity is duplicated.", &correlation.source)
+                        .with_related("First declaration is here.", first),
+                );
+            }
+        }
+    }
+    let root_systems = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| {
+            workspace
+                .workspace
+                .architecture_elements
+                .iter()
+                .filter(|element| {
+                    element.kind == ArchitectureElementKind::SoftwareSystem
+                        && element.parent_id.is_none()
+                })
+                .map(|element| element.id.clone())
+                .chain(
+                    workspace
+                        .workspace
+                        .elements
+                        .iter()
+                        .filter(|element| {
+                            element.kind == ElementKind::SoftwareSystem
+                                && element.parent_id.is_none()
+                        })
+                        .map(|element| element.id.clone()),
+                )
+        })
+        .collect::<HashSet<_>>();
+    let declared_stages = model
+        .workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.workspace.architecture_elements)
+        .map(|element| {
+            let values = element
+                .stages
+                .iter()
+                .map(|stage| stage.value.clone())
+                .chain(
+                    element
+                        .properties
+                        .iter()
+                        .filter(|property| property.name == "stage")
+                        .flat_map(|property| {
+                            property.values.iter().map(|value| value.value.clone())
+                        }),
+                )
+                .collect::<HashSet<_>>();
+            (element.id.clone(), values)
+        })
+        .collect::<HashMap<_, _>>();
+    let mut direct = HashMap::<WorkspaceId, HashSet<WorkspaceId>>::new();
+    for import in &model.imports {
+        direct
+            .entry(import.importer.clone())
+            .or_default()
+            .insert(import.target.clone());
+    }
+    let mut correlated_members = HashMap::<(WorkspaceId, ElementId), SourceSpan>::new();
+    for workspace in &model.workspaces {
+        let local = workspace
+            .workspace
+            .architecture_elements
+            .iter()
+            .map(|element| element.id.clone())
+            .chain(
+                workspace
+                    .workspace
+                    .elements
+                    .iter()
+                    .map(|element| element.id.clone()),
+            )
+            .chain(
+                workspace
+                    .workspace
+                    .correlations
+                    .iter()
+                    .map(|correlation| correlation.id.clone()),
+            )
+            .collect::<HashSet<_>>();
+        let mut visible = local.clone();
+        for target in direct.get(&workspace.id).into_iter().flatten() {
+            visible.extend(
+                elements
+                    .iter()
+                    .filter_map(|(id, (owner, _, _))| (owner == target).then_some(id.clone())),
+            );
+        }
+        let local_kinds = workspace
+            .workspace
+            .architecture_elements
+            .iter()
+            .map(|element| (element.id.clone(), element.kind))
+            .chain(workspace.workspace.elements.iter().map(|element| {
+                (
+                    element.id.clone(),
+                    match element.kind {
+                        ElementKind::Person => ArchitectureElementKind::Person,
+                        ElementKind::SoftwareSystem => ArchitectureElementKind::SoftwareSystem,
+                        ElementKind::Container => ArchitectureElementKind::Container,
+                    },
+                )
+            }))
+            .collect::<HashMap<_, _>>();
+
+        for element in &workspace.workspace.architecture_elements {
+            validate_architecture_element(element, &local_kinds, &elements, &visible, &mut errors);
+            for property in &element.properties {
+                for (id, source) in &property.references {
+                    validate_architecture_reference(id, source, &elements, &visible, &mut errors);
+                }
+            }
+            for responsibility in &element.responsibilities {
+                validate_architecture_reference(
+                    &responsibility.target_id,
+                    &responsibility.target_source,
+                    &elements,
+                    &visible,
+                    &mut errors,
+                );
+            }
+        }
+        for relationship in &workspace.workspace.architecture_relationships {
+            for (endpoint, source) in [
+                (&relationship.source_id, &relationship.source_endpoint),
+                (&relationship.target_id, &relationship.target_endpoint),
+            ] {
+                validate_architecture_reference(endpoint, source, &elements, &visible, &mut errors);
+            }
+            if let (Some((_, source_kind, _)), Some((_, target_kind, _))) = (
+                elements.get(&relationship.source_id),
+                elements.get(&relationship.target_id),
+            ) {
+                if !valid_architecture_relationship(relationship.kind, *source_kind, *target_kind) {
+                    errors.push(semantic(
+                        "An architecture relationship has incompatible endpoint kinds.",
+                        &relationship.target_endpoint,
+                    ));
+                }
+            }
+        }
+        let mut view_keys = HashMap::<ViewKey, SourceSpan>::new();
+        for view in &workspace.workspace.architecture_views {
+            if view.key.0.trim().is_empty() {
+                errors.push(semantic("A view key must be nonempty.", &view.source));
+            }
+            if let Some(first) = view_keys.insert(view.key.clone(), view.source.clone()) {
+                errors.push(
+                    semantic("An architecture view key is duplicated.", &view.source)
+                        .with_related("First view with this key is here.", first),
+                );
+            }
+            validate_architecture_view(
+                view,
+                &workspace.workspace.architecture_elements,
+                &elements,
+                &visible,
+                &declared_stages,
+                &mut errors,
+            );
+        }
+        for binding in &workspace.workspace.platform_bindings {
+            validate_architecture_reference(
+                &binding.source_id,
+                &binding.source_endpoint,
+                &elements,
+                &visible,
+                &mut errors,
+            );
+            validate_architecture_reference(
+                &binding.capability_id,
+                &binding.capability_endpoint,
+                &elements,
+                &visible,
+                &mut errors,
+            );
+            validate_architecture_reference(
+                &binding.environment_id,
+                &binding.environment_endpoint,
+                &elements,
+                &visible,
+                &mut errors,
+            );
+            if elements
+                .get(&binding.capability_id)
+                .is_some_and(|(_, kind, _)| *kind != ArchitectureElementKind::Capability)
+            {
+                errors.push(semantic(
+                    "A platform binding target must be a capability.",
+                    &binding.capability_endpoint,
+                ));
+            }
+            if elements
+                .get(&binding.environment_id)
+                .is_some_and(|(_, kind, _)| *kind != ArchitectureElementKind::Environment)
+            {
+                errors.push(semantic(
+                    "A platform binding target must be an environment.",
+                    &binding.environment_endpoint,
+                ));
+            }
+            let stage_exists = workspace
+                .workspace
+                .architecture_elements
+                .iter()
+                .any(|element| {
+                    element
+                        .stages
+                        .iter()
+                        .any(|stage| stage.value == binding.stage)
+                });
+            if !stage_exists {
+                errors.push(semantic(
+                    "A platform binding references an undeclared application stage.",
+                    &binding.source,
+                ));
+            }
+        }
+        for correlation in &workspace.workspace.correlations {
+            if check_workspace_ownership
+                && (correlation.consumer_workspace != workspace.id
+                    || !correlation
+                        .id
+                        .0
+                        .starts_with(&format!("{}#", workspace.id.0)))
+            {
+                errors.push(semantic(
+                    "A correlation identity must belong to its consumer workspace.",
+                    &correlation.source,
+                ));
+            }
+            if correlation.members.len() < 2 {
+                errors.push(semantic(
+                    "A sameSystem correlation requires at least two members.",
+                    &correlation.source,
+                ));
+            }
+            let mut members = HashSet::new();
+            for (id, source) in &correlation.members {
+                validate_architecture_reference(id, source, &elements, &visible, &mut errors);
+                match elements.get(id) {
+                    Some((owner, ArchitectureElementKind::SoftwareSystem, _))
+                        if !local.contains(id)
+                            && root_systems.contains(id)
+                            && direct
+                                .get(&workspace.id)
+                                .is_some_and(|targets| targets.contains(owner)) => {}
+                    Some((_, ArchitectureElementKind::SoftwareSystem, _)) => {
+                        errors.push(semantic("Correlation members must be root systems from directly imported workspaces.", source));
+                    }
+                    Some(_) => errors.push(semantic(
+                        "A sameSystem correlation member must be a software system.",
+                        source,
+                    )),
+                    None => {}
+                }
+                if !members.insert(id.clone()) {
+                    errors.push(semantic("A correlation cannot repeat a member.", source));
+                }
+                let key = (workspace.id.clone(), id.clone());
+                if let Some(first) = correlated_members.insert(key, source.clone()) {
+                    errors.push(
+                        semantic("Correlation groups must be disjoint.", source)
+                            .with_related("The member is already correlated here.", first),
+                    );
+                }
+            }
+            for claim in &correlation.responsibilities {
+                validate_architecture_reference(
+                    &claim.target_id,
+                    &claim.target_source,
+                    &elements,
+                    &visible,
+                    &mut errors,
+                );
+            }
+        }
+    }
+    errors
+}
+
+fn valid_architecture_relationship(
+    relationship: ArchitectureRelationshipKind,
+    source: ArchitectureElementKind,
+    target: ArchitectureElementKind,
+) -> bool {
+    use ArchitectureElementKind as E;
+    use ArchitectureRelationshipKind as R;
+    match relationship {
+        R::RunsIn => source == E::DeploymentNode && target == E::Environment,
+        R::UsesCapability => target == E::Capability,
+        R::Publishes | R::Subscribes => {
+            matches!(
+                source,
+                E::Container | E::Service | E::Api | E::SoftwareSystem
+            ) && target == E::Topic
+        }
+        R::Provides | R::Consumes => {
+            matches!(
+                source,
+                E::Container | E::Service | E::Datastore | E::SoftwareSystem
+            ) && target == E::Api
+        }
+        R::BasedOn => matches!(source, E::SoftwareSystem | E::Platform) && target == E::Platform,
+        R::PartOf => {
+            matches!(
+                source,
+                E::Person | E::Team | E::SoftwareSystem | E::Platform | E::BusinessProcess
+            ) && matches!(target, E::Organization | E::Team)
+        }
+        R::DevelopedBy | R::OperatedBy | R::ProvidedBy => {
+            matches!(
+                source,
+                E::SoftwareSystem | E::Platform | E::Api | E::BusinessProcess
+            ) && matches!(target, E::Organization | E::Team | E::Person)
+        }
+        R::Customer => {
+            source == E::BusinessProcess
+                && matches!(target, E::Organization | E::Team | E::Person | E::Actor)
+        }
+        R::SupportedBy => {
+            source == E::BusinessProcess
+                && matches!(
+                    target,
+                    E::SoftwareSystem | E::Platform | E::Team | E::Person
+                )
+        }
+        R::DependsOn | R::Flow => true,
+    }
+}
+
+fn validate_architecture_element(
+    element: &ArchitectureElement,
+    local: &HashMap<ElementId, ArchitectureElementKind>,
+    all: &HashMap<ElementId, (WorkspaceId, ArchitectureElementKind, SourceSpan)>,
+    visible: &HashSet<ElementId>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let parent = element
+        .parent_id
+        .as_ref()
+        .and_then(|id| local.get(id).copied());
+    let valid_parent = match element.kind {
+        ArchitectureElementKind::Container
+        | ArchitectureElementKind::Service
+        | ArchitectureElementKind::Datastore => {
+            matches!(
+                parent,
+                Some(ArchitectureElementKind::SoftwareSystem | ArchitectureElementKind::Platform)
+            )
+        }
+        ArchitectureElementKind::Component => matches!(
+            parent,
+            Some(ArchitectureElementKind::Container | ArchitectureElementKind::Service)
+        ),
+        ArchitectureElementKind::Capability | ArchitectureElementKind::Environment => {
+            parent == Some(ArchitectureElementKind::Platform)
+        }
+        ArchitectureElementKind::Topic => parent == Some(ArchitectureElementKind::Api),
+        ArchitectureElementKind::Api => {
+            matches!(parent, None | Some(ArchitectureElementKind::SoftwareSystem))
+        }
+        ArchitectureElementKind::DeploymentNode | ArchitectureElementKind::InfrastructureNode => {
+            matches!(
+                parent,
+                Some(
+                    ArchitectureElementKind::DeploymentEnvironment
+                        | ArchitectureElementKind::DeploymentNode
+                )
+            )
+        }
+        ArchitectureElementKind::ContainerInstance => {
+            parent == Some(ArchitectureElementKind::DeploymentNode)
+        }
+        ArchitectureElementKind::SoftwareSystemInstance => {
+            parent == Some(ArchitectureElementKind::DeploymentNode)
+        }
+        ArchitectureElementKind::DeploymentEnvironment => parent.is_none(),
+        _ => parent.is_none(),
+    };
+    if !valid_parent {
+        errors.push(semantic(
+            "Architecture element has an invalid containment parent.",
+            &element.source,
+        ));
+    }
+    if let Some(definition) = &element.definition_id {
+        let matches_definition = |kind| match element.kind {
+            ArchitectureElementKind::ContainerInstance => matches!(
+                kind,
+                ArchitectureElementKind::Container
+                    | ArchitectureElementKind::Service
+                    | ArchitectureElementKind::Datastore
+            ),
+            ArchitectureElementKind::SoftwareSystemInstance => {
+                kind == ArchitectureElementKind::SoftwareSystem
+            }
+            _ => true,
+        };
+        let location = element
+            .definition_source
+            .as_ref()
+            .unwrap_or(&element.name_source);
+        validate_architecture_reference(definition, location, all, visible, errors);
+        if all
+            .get(definition)
+            .is_some_and(|(_, kind, _)| !matches_definition(*kind))
+        {
+            errors.push(semantic(
+                "A deployment instance must reference a definition of the matching kind.",
+                location,
+            ));
+        }
+    }
+}
+
+fn validate_architecture_reference(
+    id: &ElementId,
+    source: &SourceSpan,
+    all: &HashMap<ElementId, (WorkspaceId, ArchitectureElementKind, SourceSpan)>,
+    visible: &HashSet<ElementId>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if !all.contains_key(id) {
+        errors.push(semantic(
+            "An architecture reference targets an unknown element.",
+            source,
+        ));
+    } else if !visible.contains(id) {
+        errors.push(semantic(
+            "An architecture reference targets a workspace that is not directly imported.",
+            source,
+        ));
+    }
+}
+
+fn validate_architecture_view(
+    view: &crate::model::ArchitectureViewDefinition,
+    elements: &[ArchitectureElement],
+    all: &HashMap<ElementId, (WorkspaceId, ArchitectureElementKind, SourceSpan)>,
+    visible: &HashSet<ElementId>,
+    declared_stages: &HashMap<ElementId, HashSet<String>>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let local = elements
+        .iter()
+        .map(|element| (element.id.clone(), element.kind))
+        .collect::<HashMap<_, _>>();
+    let scope_kind = view
+        .scope_id
+        .as_ref()
+        .and_then(|id| all.get(id).map(|(_, kind, _)| *kind));
+    let valid_scope = match view.kind {
+        ArchitectureViewKind::Landscape | ArchitectureViewKind::Ownership => {
+            view.scope_id.is_none()
+        }
+        ArchitectureViewKind::Containers => matches!(
+            scope_kind,
+            Some(ArchitectureElementKind::SoftwareSystem | ArchitectureElementKind::Platform)
+        ),
+        ArchitectureViewKind::Components => matches!(
+            scope_kind,
+            Some(ArchitectureElementKind::Container | ArchitectureElementKind::Service)
+        ),
+        ArchitectureViewKind::Apis => matches!(
+            scope_kind,
+            Some(ArchitectureElementKind::SoftwareSystem | ArchitectureElementKind::Api)
+        ),
+        ArchitectureViewKind::Deployment => matches!(
+            scope_kind,
+            Some(ArchitectureElementKind::SoftwareSystem | ArchitectureElementKind::Platform)
+        ),
+        ArchitectureViewKind::PlatformCapabilities => {
+            scope_kind == Some(ArchitectureElementKind::Platform)
+        }
+        ArchitectureViewKind::TechnicalDependencies => scope_kind.is_some(),
+    };
+    if !valid_scope {
+        errors.push(semantic(
+            "An architecture view has an invalid scope kind.",
+            &view.source,
+        ));
+    }
+    if let Some(scope) = &view.scope_id {
+        validate_architecture_reference(
+            scope,
+            view.scope_source.as_ref().unwrap_or(&view.source),
+            all,
+            visible,
+            errors,
+        );
+    }
+    if matches!(view.kind, ArchitectureViewKind::Deployment) {
+        match view
+            .environment_id
+            .as_ref()
+            .and_then(|id| all.get(id).map(|(_, kind, _)| *kind))
+        {
+            Some(ArchitectureElementKind::DeploymentEnvironment) => {}
+            _ => errors.push(semantic(
+                "A deployment view must select a declared deployment environment.",
+                &view.source,
+            )),
+        }
+        if let Some(environment) = &view.environment_id {
+            validate_architecture_reference(
+                environment,
+                view.environment_source.as_ref().unwrap_or(&view.source),
+                all,
+                visible,
+                errors,
+            );
+        }
+    }
+    if let Some(stage) = &view.stage {
+        let declared = declared_stages
+            .iter()
+            .any(|(id, values)| visible.contains(id) && values.contains(stage));
+        if !declared {
+            errors.push(semantic(
+                "An architecture view selects an undeclared stage.",
+                view.stage_source.as_ref().unwrap_or(&view.source),
+            ));
+        }
+    }
+    for (index, member) in view.includes.iter().enumerate() {
+        let source = view.include_sources.get(index).unwrap_or(&view.source);
+        validate_architecture_reference(member, source, all, visible, errors);
+        if !local.contains_key(member) && !visible.contains(member) {
+            errors.push(semantic(
+                "A view include targets an inaccessible workspace.",
+                source,
+            ));
+        }
+    }
 }
 
 fn semantic(message: &str, source: &crate::source::SourceSpan) -> Diagnostic {
@@ -306,8 +1004,11 @@ mod tests {
     use super::*;
     use crate::diagnostic::DiagnosticCode;
     use crate::model::{
-        ComposedModel, Element, ElementId, ElementKind, Relationship, RelationshipId,
-        ViewDefinition, ViewKey, WorkspaceDefinition, WorkspaceId, WorkspaceImport,
+        ArchitectureElement, ArchitectureElementKind, ArchitectureRelationship,
+        ArchitectureRelationshipKind, ArchitectureViewDefinition, ArchitectureViewKind,
+        ComposedModel, Element, ElementId, ElementKind, IdentityCorrelation, MetadataValue,
+        MetadataValueKind, PlatformBinding, Relationship, RelationshipId, ViewDefinition, ViewKey,
+        WorkspaceDefinition, WorkspaceId, WorkspaceImport,
     };
     use crate::source::{SourceFile, SourceSpan};
 
@@ -357,6 +1058,7 @@ mod tests {
                 layout_direction: None,
                 source,
             }],
+            ..Workspace::default()
         }
     }
 
@@ -466,6 +1168,7 @@ mod tests {
                     layout_direction: None,
                     source: source.clone(),
                 }],
+                ..Workspace::default()
             },
         };
         let external = WorkspaceDefinition {
@@ -492,6 +1195,7 @@ mod tests {
                     layout_direction: None,
                     source: source.clone(),
                 }],
+                ..Workspace::default()
             },
         };
         let model = ComposedModel {
@@ -615,5 +1319,177 @@ mod tests {
             DiagnosticCode::Semantic,
             "scope references an unknown"
         ));
+    }
+
+    #[test]
+    fn validates_expanded_containment_references_view_parameters_and_correlations() {
+        let source = span();
+        let main_id = WorkspaceId("main.dsl".into());
+        let imported_id = WorkspaceId("external.dsl".into());
+        let mut main = Workspace {
+            architecture_elements: vec![
+                ArchitectureElement {
+                    id: ElementId("main.dsl#person".into()),
+                    kind: ArchitectureElementKind::Person,
+                    name: "Person".into(),
+                    name_source: source.clone(),
+                    definition_id: None,
+                    definition_source: None,
+                    parent_id: None,
+                    properties: Vec::new(),
+                    stages: Vec::new(),
+                    responsibilities: Vec::new(),
+                    source: source.clone(),
+                },
+                ArchitectureElement {
+                    id: ElementId("main.dsl#container".into()),
+                    kind: ArchitectureElementKind::Container,
+                    name: "Invalid child".into(),
+                    name_source: source.clone(),
+                    definition_id: None,
+                    definition_source: None,
+                    parent_id: Some(ElementId("main.dsl#person".into())),
+                    properties: Vec::new(),
+                    stages: Vec::new(),
+                    responsibilities: Vec::new(),
+                    source: source.clone(),
+                },
+                ArchitectureElement {
+                    id: ElementId("main.dsl#system".into()),
+                    kind: ArchitectureElementKind::SoftwareSystem,
+                    name: "Local".into(),
+                    name_source: source.clone(),
+                    definition_id: None,
+                    definition_source: None,
+                    parent_id: None,
+                    properties: Vec::new(),
+                    stages: Vec::new(),
+                    responsibilities: Vec::new(),
+                    source: source.clone(),
+                },
+            ],
+            ..Workspace::default()
+        };
+        main.architecture_relationships
+            .push(ArchitectureRelationship {
+                id: RelationshipId("main.dsl#edge".into()),
+                source_id: ElementId("main.dsl#missing".into()),
+                target_id: ElementId("external.dsl#system".into()),
+                kind: ArchitectureRelationshipKind::Flow,
+                description: None,
+                properties: Vec::new(),
+                source: source.clone(),
+                source_endpoint: source.clone(),
+                target_endpoint: source.clone(),
+            });
+        main.architecture_relationships
+            .push(ArchitectureRelationship {
+                id: RelationshipId("main.dsl#invalid-run".into()),
+                source_id: ElementId("main.dsl#system".into()),
+                target_id: ElementId("main.dsl#person".into()),
+                kind: ArchitectureRelationshipKind::RunsIn,
+                description: None,
+                properties: Vec::new(),
+                source: source.clone(),
+                source_endpoint: source.clone(),
+                target_endpoint: source.clone(),
+            });
+        main.architecture_views.push(ArchitectureViewDefinition {
+            kind: ArchitectureViewKind::Deployment,
+            key: ViewKey("deploy".into()),
+            scope_id: Some(ElementId("main.dsl#person".into())),
+            scope_source: Some(source.clone()),
+            environment_id: Some(ElementId("external.dsl#system".into())),
+            environment_source: Some(source.clone()),
+            stage: Some("missing".into()),
+            stage_source: Some(source.clone()),
+            includes: Vec::new(),
+            include_sources: Vec::new(),
+            include_all: false,
+            layout_direction: None,
+            source: source.clone(),
+        });
+        main.platform_bindings.push(PlatformBinding {
+            source_id: ElementId("main.dsl#system".into()),
+            stage: "missing".into(),
+            stage_source: source.clone(),
+            capability_id: ElementId("external.dsl#capability".into()),
+            environment_id: ElementId("external.dsl#environment".into()),
+            evidence: None,
+            source: source.clone(),
+            source_endpoint: source.clone(),
+            capability_endpoint: source.clone(),
+            environment_endpoint: source.clone(),
+        });
+        main.correlations.push(IdentityCorrelation {
+            id: ElementId("main.dsl#group".into()),
+            consumer_workspace: main_id.clone(),
+            members: vec![
+                (ElementId("main.dsl#system".into()), source.clone()),
+                (ElementId("external.dsl#system".into()), source.clone()),
+            ],
+            description: Some(MetadataValue {
+                value: "claim".into(),
+                kind: MetadataValueKind::String,
+                source: source.clone(),
+            }),
+            responsibilities: Vec::new(),
+            source: source.clone(),
+        });
+        let imported = Workspace {
+            architecture_elements: vec![ArchitectureElement {
+                id: ElementId("external.dsl#system".into()),
+                kind: ArchitectureElementKind::SoftwareSystem,
+                name: "External".into(),
+                name_source: source.clone(),
+                definition_id: None,
+                definition_source: None,
+                parent_id: None,
+                properties: Vec::new(),
+                stages: vec![crate::model::MetadataValue {
+                    value: "prod".into(),
+                    kind: MetadataValueKind::Identifier,
+                    source: source.clone(),
+                }],
+                responsibilities: Vec::new(),
+                source: source.clone(),
+            }],
+            ..Workspace::default()
+        };
+        let model = ComposedModel {
+            main_workspace: main_id.clone(),
+            workspaces: vec![
+                WorkspaceDefinition {
+                    id: main_id,
+                    name: "Main".into(),
+                    namespace: None,
+                    name_source: source.clone(),
+                    workspace: main,
+                },
+                WorkspaceDefinition {
+                    id: imported_id,
+                    name: "External".into(),
+                    namespace: None,
+                    name_source: source,
+                    workspace: imported,
+                },
+            ],
+            imports: Vec::new(),
+        };
+        let errors = validate_composition(&model);
+        for expected in [
+            "containment parent",
+            "unknown element",
+            "incompatible endpoint kinds",
+            "scope kind",
+            "directly imported",
+            "stage",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.message.contains(expected)),
+                "missing {expected}: {errors:?}"
+            );
+        }
+        assert!(errors.iter().all(|error| error.span.is_some()));
     }
 }

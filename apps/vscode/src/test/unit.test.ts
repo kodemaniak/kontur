@@ -10,11 +10,12 @@ import { findSourceElementId, parseNavigationRequest, sourceRange, type SourceMa
 import type { LocationDto, ResolvedViewDto } from '../../../preview/src/contract';
 
 const validRequest = (revision: number) => ({
-  schemaVersion: 2 as const,
+  schemaVersion: 3 as const,
   revision,
   entryUri: 'file:///service%20test.dsl',
   documents: [{ documentUri: 'file:///service%20test.dsl', text: 'unsaved source' }],
   allowedRoots: [],
+  selection: null,
 });
 
 const fakeCliSource = String.raw`#!/usr/bin/env node
@@ -36,7 +37,7 @@ process.stdin.on('data', (chunk) => {
     if (mode === 'malformed') { process.stdout.write('not-json\n'); continue; }
     if (mode === 'oversized') { process.stdout.write('x'.repeat(128 * 1024 * 1024 + 1) + '\n'); continue; }
     process.stdout.write(JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       revision: request.revision,
       entryUri: request.entryUri,
       dependencies: [],
@@ -164,7 +165,7 @@ describe('preview service child process', () => {
         documents: [{ documentUri: validRequest(1).entryUri, text }],
       });
       assert.equal(response.result.status, 'error');
-      if (response.result.status !== 'error') throw new Error('expected diagnostic response');
+      if (response.result.schemaVersion !== 1 || response.result.status !== 'error') throw new Error('expected diagnostic response');
       assert.equal(response.result.diagnostics[0].message, text);
     } finally {
       await service.dispose();
@@ -237,7 +238,7 @@ describe('preview session snapshots', () => {
       async request(request) {
         requests.push(request.documents[0].text);
         return {
-          schemaVersion: 2,
+          schemaVersion: 3,
           revision: request.revision,
           entryUri: request.entryUri,
           dependencies: [{ documentUri: request.entryUri, state: 'loaded' as const, sourceId: 'main.dsl' }],
@@ -270,7 +271,7 @@ describe('preview session snapshots', () => {
 
     text = 'unsaved buffer';
     session.documentChanged(uri);
-    assert.deepEqual(messages.at(-1), { type: 'pending', revision: 2 });
+    assert.deepEqual(messages.at(-1), { type: 'pending', revision: 2, selection: null });
     clock.advance(199);
     await settle();
     assert.deepEqual(requests, ['initial']);
@@ -308,6 +309,77 @@ describe('preview session snapshots', () => {
     calls.requests[1].resolve(responseFor(calls.requests[1].request));
     await settle();
     assert.deepEqual(posts.filter((message) => message.type === 'result').map(({ revision }) => revision), [2]);
+    await session.dispose();
+  });
+
+  it('correlates view selections with the exact source revision and preserves the selection through edits', async () => {
+    const clock = new FakeClock();
+    const posts: PreviewSessionMessage[] = [];
+    const calls = deferredClient();
+    let text = 'initial';
+    const session = new PreviewSession({
+      documentUri: 'file:///bound.kontur',
+      readDocuments: () => [{ documentUri: 'file:///bound.kontur', text }],
+      allowedRoots: () => [],
+      createService: () => calls.client,
+      post: (message) => posts.push(message),
+      clock,
+    });
+
+    session.start();
+    session.selectView({ viewKey: 'Production deployment', parameters: { stage: 'dev' } });
+    calls.requests[0].resolve(responseFor(calls.requests[0].request));
+    await settle();
+    assert.equal(posts.some((message) => message.type === 'result'), false, 'initial selection result is stale');
+    assert.deepEqual(calls.requests[1].request.selection, {
+      viewKey: 'Production deployment', parameters: { stage: 'dev' },
+    });
+
+    text = 'edited source';
+    session.documentChanged('file:///bound.kontur');
+    calls.requests[1].resolve(responseFor(calls.requests[1].request));
+    await settle();
+    clock.advance(200);
+    assert.deepEqual(calls.requests[2].request.selection, {
+      viewKey: 'Production deployment', parameters: { stage: 'dev' },
+    });
+    assert.equal(calls.requests[2].request.documents[0].text, 'edited source');
+    calls.requests[2].resolve(responseFor(calls.requests[2].request));
+    await settle();
+    assert.deepEqual(posts.filter((message) => message.type === 'result').map(({ revision }) => revision), [3]);
+    await session.dispose();
+  });
+
+  it('does not pin the unselected sentinel when discovery fails before returning choices', async () => {
+    const calls = deferredClient();
+    const clock = new FakeClock();
+    const session = new PreviewSession({
+      documentUri: 'file:///bound.kontur',
+      readDocuments: () => [{ documentUri: 'file:///bound.kontur', text: 'source' }],
+      allowedRoots: () => [],
+      createService: () => calls.client,
+      post() {},
+      clock,
+    });
+    session.start();
+    calls.requests[0].resolve({
+      schemaVersion: 3,
+      revision: 1,
+      entryUri: 'file:///bound.kontur',
+      dependencies: [{ documentUri: 'file:///bound.kontur', state: 'loaded', sourceId: 'bound.kontur' }],
+      result: {
+        schemaVersion: 5, status: 'error', views: [],
+        selection: { viewKey: 'unselected', parameters: { environment: null, stage: null } },
+        projection: null, claims: null,
+        diagnostics: [{ code: 'syntax', severity: 'error', message: 'invalid', location: null }],
+        mainWorkspaceId: '', workspaces: [], imports: [],
+      },
+    });
+    await settle();
+    session.documentChanged('file:///bound.kontur');
+    clock.advance(200);
+    await settle();
+    assert.equal(calls.requests[1].request.selection, null);
     await session.dispose();
   });
 
@@ -553,7 +625,7 @@ function deferredClient() {
 
 function responseFor(request: import('../serviceProcess').PreviewRequest) {
   return {
-    schemaVersion: 2 as const,
+    schemaVersion: 3 as const,
     revision: request.revision,
     entryUri: request.entryUri,
     dependencies: [{ documentUri: request.entryUri, state: 'loaded' as const, sourceId: 'main.dsl' }],

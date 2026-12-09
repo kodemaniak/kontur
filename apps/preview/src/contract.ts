@@ -19,6 +19,62 @@ export type ComposedViewDto = Omit<ResolvedViewDto, 'elements' | 'boundaries' | 
 };
 export type WorkspaceDto = { id: string; name: string };
 export type WorkspaceImportDto = { workspaceId: string; alias: string };
+export type ExpandedViewDescriptorDto = {
+  key: string; kind: string; scopeId: string | null;
+  environmentChoices: { id: string; name: string }[]; stageChoices: string[]; source: LocationDto | null;
+};
+export type ArchitectureProjectionDto = {
+  key: string;
+  kind: string;
+  scopeId: string | null;
+  environmentId: string | null;
+  stage: string | null;
+  elements: {
+    workspaceId: string; id: string; kind: string; name: string;
+    parentId: string | null; definitionId: string | null; definitionSource: LocationDto | null;
+    definitionReference: LocationDto | null; source: LocationDto | null;
+    nameSource: LocationDto | null; properties: { name: string; values: { value: string; kind: string; source: LocationDto | null }[] }[];
+  }[];
+  boundaries: { workspaceId: string; id: string; sourceId: string; members: string[]; name: string; source: LocationDto | null; assertionSource: LocationDto | null }[];
+  relationships: {
+    workspaceId: string | null; id: string | null; sourceId: string; targetId: string;
+    originalSourceId: string; originalTargetId: string; kind: string; description: string | null;
+    derived: boolean; evidence: LocationDto[]; source: LocationDto | null;
+  }[];
+  correlationGroups: { id: string; members: { id: string; source: LocationDto | null }[]; assertionSource: LocationDto | null }[];
+};
+export type ClaimEvidenceDto = { sourceId: string; location: LocationDto };
+export type SingularClaimDto = {
+  status: 'agreement' | 'conflict';
+  variants: { value: string; evidence: ClaimEvidenceDto[] }[];
+};
+export type ReconciledCorrelationDto = {
+  id: string; label: string; members: string[];
+  name: SingularClaimDto; description: SingularClaimDto;
+  responsibilities: { role: string; assigneeId: string; evidence: ClaimEvidenceDto[] }[];
+  stages: { value: string; evidence: LocationDto[] }[];
+  tags: { value: string; evidence: LocationDto[] }[];
+};
+
+export const claimEvidenceTargetId = (
+  groupId: string,
+  field: string,
+  variantIndex: number,
+  evidenceIndex: number,
+): string => `claim-evidence:${groupId}:${field}:${variantIndex}:${evidenceIndex}`;
+export const relationshipEvidenceTargetId = (relationshipIndex: number, evidenceIndex: number): string =>
+  `relationship-evidence:${relationshipIndex}:${evidenceIndex}`;
+export const definitionTargetId = (elementId: string): string => `definition:${elementId}`;
+export const definitionReferenceTargetId = (elementId: string): string => `definition-reference:${elementId}`;
+type ExpandedResultBase = {
+  schemaVersion: 5; views: ExpandedViewDescriptorDto[];
+  selection: { viewKey: string; parameters: { environment: string | null; stage: string | null } };
+  mainWorkspaceId: string;
+  workspaces: WorkspaceDto[]; imports: WorkspaceImportDto[];
+};
+export type ExpandedPreviewResult =
+  | (ExpandedResultBase & { status: 'ok'; projection: ArchitectureProjectionDto; claims: { correlations: ReconciledCorrelationDto[] }; diagnostics: null })
+  | (ExpandedResultBase & { status: 'error'; projection: null; claims: null; diagnostics: DiagnosticDto[] });
 export type DiagnosticDto = {
   code: string; severity: 'error' | 'warning'; message: string;
   location: LocationDto | null; related?: { message: string; location: LocationDto | null }[];
@@ -27,11 +83,12 @@ export type PreviewResult =
   | { schemaVersion: 1; status: 'ok'; view: ResolvedViewDto }
   | { schemaVersion: 1; status: 'error'; diagnostics: DiagnosticDto[] }
   | { schemaVersion: 4; status: 'ok'; mainWorkspaceId: string; workspaces: WorkspaceDto[]; imports: WorkspaceImportDto[]; view: ComposedViewDto }
-  | { schemaVersion: 4; status: 'error'; diagnostics: DiagnosticDto[] };
+  | { schemaVersion: 4; status: 'error'; diagnostics: DiagnosticDto[] }
+  | ExpandedPreviewResult;
 
 const diagnosticCodes = new Set([
   'syntax', 'unsupported-feature', 'duplicate-identifier', 'unknown-reference',
-  'semantic', 'view-not-found', 'host', 'transport',
+  'semantic', 'view-not-found', 'composition', 'host', 'transport',
 ]);
 
 export function parsePreviewJson(text: string): PreviewResult {
@@ -47,7 +104,12 @@ export function parsePreviewJson(text: string): PreviewResult {
 function validateResult(value: unknown): PreviewResult {
   const result = record(value, 'result');
   assertInteger(result.schemaVersion, 'schemaVersion');
-  if (result.schemaVersion !== 1 && result.schemaVersion !== 4) throw new TypeError('Unsupported preview schema version.');
+  if (result.schemaVersion !== 1 && result.schemaVersion !== 4 && result.schemaVersion !== 5) throw new TypeError('Unsupported preview schema version.');
+
+  if (result.schemaVersion === 5) {
+    validateExpandedResult(result);
+    return result as PreviewResult;
+  }
 
   if (result.status === 'error') {
     exactKeys(result, ['schemaVersion', 'status', 'diagnostics']);
@@ -89,6 +151,162 @@ function validateResult(value: unknown): PreviewResult {
   }
   return result as PreviewResult;
 }
+
+export function expandedResultLocations(result: PreviewResult): LocationDto[] {
+  if (result.schemaVersion !== 5) return result.status === 'ok'
+    ? [...result.view.elements, ...result.view.boundaries, ...result.view.relationships].map((item) => item.source).filter(isLocation)
+    : result.diagnostics.flatMap((diagnostic) => [diagnostic.location, ...(diagnostic.related ?? []).map((related) => related.location)]).filter(isLocation);
+  const locations: LocationDto[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) { value.forEach(visit); return; }
+    if (typeof value !== 'object' || value === null) return;
+    const item = value as Record<string, unknown>;
+    if (['file', 'line', 'column', 'endLine', 'endColumn'].every((key) => key in item)) {
+      locations.push(item as unknown as LocationDto);
+      return;
+    }
+    Object.values(item).forEach(visit);
+  };
+  visit(result);
+  return locations;
+}
+
+function validateExpandedResult(result: Record<string, unknown>): void {
+  exactKeys(result, ['schemaVersion', 'status', 'views', 'selection', 'projection', 'claims', 'diagnostics', 'mainWorkspaceId', 'workspaces', 'imports']);
+  if (result.status !== 'ok' && result.status !== 'error') throw new TypeError('Invalid expanded result status.');
+  const mainWorkspaceId = result.mainWorkspaceId;
+  if (typeof mainWorkspaceId !== 'string') throw new TypeError('mainWorkspaceId must be a string.');
+  if (!Array.isArray(result.workspaces) || !Array.isArray(result.imports) || !Array.isArray(result.views)) throw new TypeError('Expanded result requires views, workspaces, and imports.');
+  const workspaceIds = new Set<string>();
+  for (const value of result.workspaces) {
+    const workspace = record(value, 'workspace'); exactKeys(workspace, ['id', 'name']);
+    const id = assertString(workspace.id, 'workspace.id'); assertString(workspace.name, 'workspace.name');
+    if (workspaceIds.has(id)) throw new TypeError('Duplicate workspace identity.'); workspaceIds.add(id);
+  }
+  if (result.status === 'ok' && (!mainWorkspaceId || !workspaceIds.has(mainWorkspaceId))) throw new TypeError('Main workspace identity is not declared.');
+  const identity = (value: unknown, label: string): string => {
+    const id = assertString(value, label); const split = id.indexOf('#');
+    if (split < 1 || split === id.length - 1 || !workspaceIds.has(id.slice(0, split))) throw new TypeError(`${label} is not a qualified workspace identity.`);
+    return id;
+  };
+  const location = (value: unknown, label: string): void => validateNullableLocation(value, label);
+  for (const value of result.imports) {
+    const item = record(value, 'import'); exactKeys(item, ['workspaceId', 'alias']);
+    if (!workspaceIds.has(assertString(item.workspaceId, 'import.workspaceId'))) throw new TypeError('Import targets an unknown workspace.');
+    assertString(item.alias, 'import.alias');
+  }
+  const viewKinds = new Set(['landscape', 'containers', 'components', 'apis', 'ownership', 'deployment', 'platformCapabilities', 'technicalDependencies']);
+  const viewKeys = new Set<string>();
+  for (const value of result.views) {
+    const view = record(value, 'view descriptor'); exactKeys(view, ['key', 'kind', 'scopeId', 'environmentChoices', 'stageChoices', 'source']);
+    const key = assertString(view.key, 'view.key'); if (viewKeys.has(key)) throw new TypeError('Duplicate view selection key.'); viewKeys.add(key);
+    if (!viewKinds.has(assertString(view.kind, 'view.kind'))) throw new TypeError('Unknown architecture view kind.');
+    if (view.scopeId !== null) identity(view.scopeId, 'view.scopeId');
+    if (!Array.isArray(view.environmentChoices) || !Array.isArray(view.stageChoices)) throw new TypeError('Invalid view parameter choices.');
+    view.environmentChoices.forEach((choice) => { const item = record(choice, 'environment choice'); exactKeys(item, ['id', 'name']); identity(item.id, 'environment.id'); assertString(item.name, 'environment.name'); });
+    view.stageChoices.forEach((stage) => assertString(stage, 'stage choice'));
+    location(view.source, 'view.source');
+  }
+  const selection = record(result.selection, 'selection'); exactKeys(selection, ['viewKey', 'parameters']);
+  const selectedKey = result.status === 'error' && selection.viewKey === '' ? '' : assertString(selection.viewKey, 'selection.viewKey');
+  const params = record(selection.parameters, 'selection.parameters'); exactKeys(params, ['environment', 'stage']);
+  if (params.environment !== null) identity(params.environment, 'selection.environment');
+  assertNullableString(params.stage, 'selection.stage');
+  if (result.status === 'error') {
+    if (result.projection !== null || result.claims !== null || !Array.isArray(result.diagnostics) || result.diagnostics.length === 0) throw new TypeError('Expanded error result must contain diagnostics only.');
+    result.diagnostics.forEach(validateDiagnostic);
+    return;
+  }
+  if (!viewKeys.has(selectedKey) || result.diagnostics !== null || result.projection === null || result.claims === null) throw new TypeError('Expanded success result has inconsistent selection or result fields.');
+  const projection = record(result.projection, 'projection');
+  exactKeys(projection, ['key', 'kind', 'scopeId', 'environmentId', 'stage', 'elements', 'boundaries', 'relationships', 'correlationGroups']);
+  if (projection.key !== selectedKey || !viewKinds.has(assertString(projection.kind, 'projection.kind'))) throw new TypeError('Projection does not match the selected view.');
+  for (const name of ['scopeId', 'environmentId']) if (projection[name] !== null) identity(projection[name], `projection.${name}`);
+  assertNullableString(projection.stage, 'projection.stage');
+  if (!Array.isArray(projection.elements) || !Array.isArray(projection.boundaries) || !Array.isArray(projection.relationships) || !Array.isArray(projection.correlationGroups)) throw new TypeError('Projection collections must be arrays.');
+  const elementIds = new Set<string>();
+  for (const value of projection.elements) {
+    const item = record(value, 'projected element'); exactKeys(item, ['workspaceId', 'id', 'kind', 'name', 'parentId', 'definitionId', 'definitionSource', 'definitionReference', 'source', 'nameSource', 'properties']);
+    if (!workspaceIds.has(assertString(item.workspaceId, 'element.workspaceId'))) throw new TypeError('Element has an unknown workspace identity.');
+    const id = identity(item.id, 'element.id'); if (id.slice(0, id.indexOf('#')) !== item.workspaceId) throw new TypeError('Element identity does not belong to its workspace.');
+    if (elementIds.has(id)) throw new TypeError('Duplicate projected element identity.'); elementIds.add(id);
+    const kinds = new Set(['softwareSystem', 'organization', 'team', 'person', 'actor', 'platform', 'container', 'service', 'datastore', 'component', 'api', 'businessProcess', 'deploymentEnvironment', 'deploymentNode', 'infrastructureNode', 'containerInstance', 'softwareSystemInstance', 'capability', 'environment', 'topic']);
+    if (!kinds.has(assertString(item.kind, 'element.kind'))) throw new TypeError('Unknown projected element kind.');
+    assertString(item.name, 'element.name');
+    for (const key of ['parentId', 'definitionId']) if (item[key] !== null) identity(item[key], `element.${key}`);
+    location(item.definitionSource, 'element.definitionSource'); location(item.source, 'element.source'); location(item.nameSource, 'element.nameSource');
+    location(item.definitionReference, 'element.definitionReference');
+    if (item.definitionId === null
+      ? item.definitionSource !== null || item.definitionReference !== null
+      : item.definitionSource === null || item.definitionReference === null) {
+      throw new TypeError('Definition identity and both source locations must be supplied together.');
+    }
+    if (!Array.isArray(item.properties)) throw new TypeError('Element properties must be an array.');
+    for (const propertyValue of item.properties) {
+      const property = record(propertyValue, 'property'); exactKeys(property, ['name', 'values']); assertString(property.name, 'property.name');
+      if (!Array.isArray(property.values)) throw new TypeError('Property values must be an array.');
+      for (const valueRecord of property.values) { const entry = record(valueRecord, 'property value'); exactKeys(entry, ['value', 'kind', 'source']); assertString(entry.value, 'property.value'); if (entry.kind !== 'string' && entry.kind !== 'identifier') throw new TypeError('Invalid metadata value kind.'); location(entry.source, 'property.source'); }
+    }
+  }
+  const correlations = new Set<string>();
+  for (const value of projection.correlationGroups) {
+    const group = record(value, 'correlation'); exactKeys(group, ['id', 'members', 'assertionSource']); const id = identity(group.id, 'correlation.id');
+    if (correlations.has(id)) throw new TypeError('Duplicate correlation identity.'); correlations.add(id);
+    if (!Array.isArray(group.members) || group.members.length < 2) throw new TypeError('Correlation requires multiple members.');
+    for (const memberValue of group.members) { const member = record(memberValue, 'correlation member'); exactKeys(member, ['id', 'source']); identity(member.id, 'correlation member.id'); location(member.source, 'correlation member.source'); }
+    location(group.assertionSource, 'correlation.assertionSource');
+  }
+  for (const value of projection.boundaries) {
+    const boundary = record(value, 'boundary'); exactKeys(boundary, ['workspaceId', 'id', 'sourceId', 'members', 'name', 'source', 'assertionSource']);
+    if (!workspaceIds.has(assertString(boundary.workspaceId, 'boundary.workspaceId'))) throw new TypeError('Boundary has an unknown workspace.');
+    const id = identity(boundary.id, 'boundary.id'); identity(boundary.sourceId, 'boundary.sourceId'); assertString(boundary.name, 'boundary.name');
+    if (!Array.isArray(boundary.members)) throw new TypeError('Boundary members must be an array.'); boundary.members.forEach((member) => identity(member, 'boundary.member'));
+    if (!elementIds.has(boundary.sourceId as string) && !correlations.has(id)
+      && !boundary.members.includes(boundary.sourceId as string)) throw new TypeError('Boundary source has no selected or declared identity.');
+    location(boundary.source, 'boundary.source'); location(boundary.assertionSource, 'boundary.assertionSource');
+  }
+  const relationshipKinds = new Set(['partOf', 'developedBy', 'operatedBy', 'providedBy', 'customer', 'basedOn', 'supportedBy', 'provides', 'consumes', 'publishes', 'subscribes', 'dependsOn', 'usesCapability', 'runsIn', 'flow']);
+  for (const value of projection.relationships) {
+    const edge = record(value, 'projected relationship'); exactKeys(edge, ['workspaceId', 'id', 'sourceId', 'targetId', 'originalSourceId', 'originalTargetId', 'kind', 'description', 'derived', 'evidence', 'source']);
+    if (edge.workspaceId !== null && !workspaceIds.has(assertString(edge.workspaceId, 'relationship.workspaceId'))) throw new TypeError('Relationship has an unknown workspace.');
+    if (edge.id !== null) identity(edge.id, 'relationship.id');
+    const sourceId = identity(edge.sourceId, 'relationship.sourceId'); const targetId = identity(edge.targetId, 'relationship.targetId');
+    identity(edge.originalSourceId, 'relationship.originalSourceId'); identity(edge.originalTargetId, 'relationship.originalTargetId');
+    if ((!elementIds.has(sourceId) && !correlations.has(sourceId)) || (!elementIds.has(targetId) && !correlations.has(targetId))) throw new TypeError('Relationship endpoint is not projected.');
+    if (!relationshipKinds.has(assertString(edge.kind, 'relationship.kind')) || typeof edge.derived !== 'boolean') throw new TypeError('Invalid projected relationship kind or provenance.');
+    assertNullableString(edge.description, 'relationship.description');
+    if (!Array.isArray(edge.evidence)) throw new TypeError('Relationship evidence must be an array.'); edge.evidence.forEach((entry) => location(entry, 'relationship.evidence')); location(edge.source, 'relationship.source');
+  }
+  const claims = record(result.claims, 'claims'); exactKeys(claims, ['correlations']); if (!Array.isArray(claims.correlations)) throw new TypeError('Claim correlations must be an array.');
+  for (const value of claims.correlations) {
+    const group = record(value, 'claim group'); exactKeys(group, ['id', 'label', 'members', 'name', 'description', 'responsibilities', 'stages', 'tags']);
+    identity(group.id, 'claim.id'); assertString(group.label, 'claim.label');
+    if (!Array.isArray(group.members) || !Array.isArray(group.responsibilities) || !Array.isArray(group.stages) || !Array.isArray(group.tags)) throw new TypeError('Claim collections must be arrays.');
+    group.members.forEach((member) => identity(member, 'claim.member'));
+    for (const field of ['name', 'description']) {
+      const claim = record(group[field], `claim.${field}`); exactKeys(claim, ['status', 'variants']);
+      if (claim.status !== 'agreement' && claim.status !== 'conflict' || !Array.isArray(claim.variants)) throw new TypeError('Invalid singular claim.');
+      if ((claim.status === 'conflict') !== (claim.variants.length > 1)) throw new TypeError('Singular claim status does not match variants.');
+      for (const variantValue of claim.variants) { const variant = record(variantValue, 'claim variant'); exactKeys(variant, ['value', 'evidence']); assertString(variant.value, 'claim.value'); if (!Array.isArray(variant.evidence) || variant.evidence.length === 0) throw new TypeError('Claim evidence must be retained.'); variant.evidence.forEach((entry) => validateClaimEvidence(entry, workspaceIds)); }
+    }
+    for (const field of ['responsibilities', 'stages', 'tags']) for (const entryValue of group[field] as unknown[]) {
+      const entry = record(entryValue, `claim.${field}`);
+      if (field === 'responsibilities') { exactKeys(entry, ['role', 'assigneeId', 'evidence']); assertString(entry.role, 'responsibility.role'); identity(entry.assigneeId, 'responsibility.assigneeId'); }
+      else { exactKeys(entry, ['value', 'evidence']); assertString(entry.value, `claim.${field}.value`); }
+      if (!Array.isArray(entry.evidence) || entry.evidence.length === 0) throw new TypeError('Additive claim evidence must not be empty.');
+      entry.evidence.forEach((evidence) => field === 'responsibilities' ? validateClaimEvidence(evidence, workspaceIds) : location(evidence, `claim.${field}.evidence`));
+    }
+  }
+}
+
+function validateClaimEvidence(value: unknown, workspaceIds: ReadonlySet<string>): void {
+  const evidence = record(value, 'claim evidence'); exactKeys(evidence, ['sourceId', 'location']);
+  if (!workspaceIds.has(assertString(evidence.sourceId, 'evidence.sourceId'))) throw new TypeError('Claim evidence names an unknown source identity.');
+  validateNullableLocation(evidence.location, 'evidence.location');
+  if (evidence.location === null) throw new TypeError('Claim evidence must have a source location.');
+}
+
+function isLocation(value: LocationDto | null): value is LocationDto { return value !== null; }
 
 function validateView(value: unknown, composed: boolean, workspaceIds?: ReadonlySet<string>): void {
   const view = record(value, 'view');

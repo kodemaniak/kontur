@@ -22,11 +22,12 @@ fn dsl(label: &str) -> String {
 
 fn frame(revision: u64, document_uri: &str, text: &str) -> Vec<u8> {
     json_frame(json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "revision": revision,
         "entryUri": document_uri,
         "documents": [{ "documentUri": document_uri, "text": text }],
         "allowedRoots": [],
+        "selection": null,
     }))
 }
 
@@ -37,13 +38,14 @@ fn composition_frame(
     allowed_roots: &[String],
 ) -> Vec<u8> {
     json_frame(json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "revision": revision,
         "entryUri": entry_uri,
         "documents": documents.into_iter().map(|(document_uri, text)| {
             json!({"documentUri": document_uri, "text": text})
         }).collect::<Vec<_>>(),
         "allowedRoots": allowed_roots,
+        "selection": null,
     }))
 }
 
@@ -55,11 +57,12 @@ fn json_frame(value: Value) -> Vec<u8> {
 
 fn protocol_request() -> Value {
     json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "revision": 1,
         "entryUri": "file:///test.dsl",
         "documents": [{"documentUri":"file:///test.dsl", "text":dsl("test")}],
         "allowedRoots": [],
+        "selection": null,
     })
 }
 
@@ -166,7 +169,7 @@ fn preview_service_compiles_chunked_snapshots_without_reading_or_changing_the_fi
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0]["revision"], 1);
     assert_eq!(responses[0]["entryUri"], uri);
-    assert_eq!(responses[0]["result"]["status"], "ok", "{}", responses[0]);
+    assert_eq!(responses[0]["result"]["status"], "ok");
     assert_eq!(
         responses[0]["result"]["view"]["relationships"][0]["id"],
         "relationship_id"
@@ -441,11 +444,151 @@ fn preview_service_compiles_namespaced_external_workspaces() {
     let responses = responses(&output);
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0]["result"]["schemaVersion"], 4);
-    assert_eq!(responses[0]["result"]["status"], "ok");
+    assert_eq!(
+        responses[0]["result"]["status"], "ok",
+        "{:#?}",
+        responses[0]
+    );
     assert_eq!(responses[1]["result"]["schemaVersion"], 4);
     assert_eq!(responses[1]["result"]["status"], "ok");
     assert_eq!(responses[1]["result"]["view"]["key"], "dependency-view");
     assert_eq!(responses[1]["dependencies"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn expanded_service_returns_views_selection_projection_and_claim_conflicts() {
+    let root = std::env::temp_dir().join(format!("kontur-expanded-service-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let entry = root.join("company.kontur");
+    fs::write(
+        &entry,
+        include_str!("../../../examples/migration/company.kontur"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bookshop.kontur"),
+        include_str!("../../../examples/migration/bookshop.kontur"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("platform.kontur"),
+        include_str!("../../../examples/migration/platform.kontur"),
+    )
+    .unwrap();
+    let entry_uri = format!("file://{}", entry.display());
+    let root_uri = format!("file://{}", root.display());
+    let request = json_frame(json!({
+        "schemaVersion": 3,
+        "revision": 9,
+        "entryUri": entry_uri,
+        "documents": [],
+        "allowedRoots": [root_uri],
+        "selection": null,
+    }));
+    let (output, _) = run_service(&[request], false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response = &responses(&output)[0];
+    assert_eq!(response["schemaVersion"], 3);
+    assert_eq!(response["result"]["schemaVersion"], 5);
+    assert_eq!(response["result"]["status"], "ok");
+    assert_eq!(response["result"]["views"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        response["result"]["selection"]["viewKey"],
+        "Company landscape"
+    );
+    assert_eq!(response["result"]["projection"]["kind"], "landscape");
+    assert!(response["result"]["claims"]["correlations"][0]["description"]["status"] == "conflict");
+    assert!(
+        response["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| {
+                dependency["sourceId"].as_str().is_some()
+                    && dependency["documentUri"]
+                        .as_str()
+                        .is_some_and(|uri| uri.ends_with("bookshop.kontur"))
+            })
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn expanded_service_honors_selection_parameters_and_rejects_missing_views() {
+    let root =
+        std::env::temp_dir().join(format!("kontur-expanded-selection-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let entry = root.join("company.kontur");
+    fs::write(
+        &entry,
+        include_str!("../../../examples/migration/company.kontur"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bookshop.kontur"),
+        include_str!("../../../examples/migration/bookshop.kontur"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("platform.kontur"),
+        include_str!("../../../examples/migration/platform.kontur"),
+    )
+    .unwrap();
+    let entry_uri = format!("file://{}", entry.display());
+    let root_uri = format!("file://{}", root.display());
+    let request = |revision, view_key: &str, parameters| {
+        json_frame(json!({
+            "schemaVersion": 3,
+            "revision": revision,
+            "entryUri": entry_uri,
+            "documents": [],
+            "allowedRoots": [root_uri],
+            "selection": {"viewKey": view_key, "parameters": parameters},
+        }))
+    };
+    let (output, _) = run_service(
+        &[
+            request(
+                10,
+                "Production deployment",
+                json!({"environment": "bookshop.kontur#development", "stage": "dev"}),
+            ),
+            request(11, "missing", json!({})),
+        ],
+        false,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let responses = responses(&output);
+    assert_eq!(
+        responses[0]["result"]["status"], "ok",
+        "{:#?}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[0]["result"]["selection"]["viewKey"],
+        "Production deployment"
+    );
+    assert_eq!(
+        responses[0]["result"]["projection"]["environmentId"],
+        "bookshop.kontur#development"
+    );
+    assert_eq!(responses[0]["result"]["projection"]["stage"], "dev");
+    assert_eq!(responses[1]["result"]["schemaVersion"], 5);
+    assert_eq!(responses[1]["result"]["status"], "error");
+    assert!(
+        responses[1]["result"]["diagnostics"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

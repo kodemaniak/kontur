@@ -6,11 +6,12 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 
 export type PreviewRequest = {
-  schemaVersion: 2;
+  schemaVersion: 3;
   revision: number;
   entryUri: string;
   documents: { documentUri: string; text: string }[];
   allowedRoots: string[];
+  selection: { viewKey: string; parameters: Record<string, string> } | null;
 };
 
 export type PreviewServiceOptions = { responseTimeoutMs?: number };
@@ -43,9 +44,14 @@ export class PreviewService {
     if (this.disposed) return Promise.reject(new Error('Preview service is disposed.'));
     if (this.failure) return Promise.reject(this.failure);
     if (this.pending) return Promise.reject(new Error('Preview service already has a request in flight.'));
-    if (request.schemaVersion !== 2 || !Number.isSafeInteger(request.revision) || request.revision < 1
+    if (request.schemaVersion !== 3 || !Number.isSafeInteger(request.revision) || request.revision < 1
       || typeof request.entryUri !== 'string' || request.entryUri.length === 0 || request.entryUri.length > 16 * 1024
-      || !Array.isArray(request.documents) || !Array.isArray(request.allowedRoots)) {
+      || !Array.isArray(request.documents) || !Array.isArray(request.allowedRoots)
+      || (request.selection !== null && (typeof request.selection !== 'object'
+        || typeof request.selection.viewKey !== 'string' || request.selection.viewKey.length === 0
+        || typeof request.selection.parameters !== 'object' || request.selection.parameters === null
+        || Array.isArray(request.selection.parameters)
+        || Object.entries(request.selection.parameters).some(([key, value]) => !key || typeof value !== 'string')))) {
       return Promise.reject(new Error('Invalid preview service request.'));
     }
     if (request.documents.length > 128 || request.allowedRoots.length > 128
@@ -144,6 +150,7 @@ export class PreviewService {
         const response = parsePreviewResponse(new TextDecoder('utf-8', { fatal: true }).decode(frame), {
           revision: pending.request.revision,
           entryUri: pending.request.entryUri,
+          selection: pending.request.selection,
         });
         this.pending = undefined;
         clearTimeout(pending.timer);

@@ -33,7 +33,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "build:binary": "node scripts/buildBinary.mjs",
-    "package": "npm run build && npm run build:binary && vsce package --target linux-x64 --allow-missing-repository",
+    "package": "npm run build && npm run build:binary && node scripts/package.mjs",
     "test": "npm run typecheck && npm run test:unit && npm run test:vsix",
     "test:unit": "npm run build && node --test test/unit.test.cjs",
     "test:vsix": "npm run package && node scripts/checkPackage.mjs && node scripts/testVsix.mjs",

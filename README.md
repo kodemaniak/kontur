@@ -4,7 +4,7 @@
 
 Kontur is an open-source project for C4-based software architecture as code. Its goal is to make architecture models easy to describe, validate, and explore interactively within the IDE — initially locally for an individual or team, and later across multiple Git repositories.
 
-The repository includes a local Rust DSL/model/validation pipeline, a JSON CLI, and a Linux x64 VS Code live-preview extension. Rust owns all eight architecture projections; the VS Code preview composes explicitly imported local workspaces, supports view/parameter selection, and presents claim provenance without choosing winners. LSP remains future work.
+The repository includes a local Rust DSL/model/validation pipeline, a JSON CLI, and a VS Code live-preview extension for Linux and macOS. Rust owns all eight architecture projections; the VS Code preview composes explicitly imported local workspaces, supports view/parameter selection, and presents claim provenance without choosing winners. LSP remains future work.
 
 ## Vision
 
@@ -67,22 +67,23 @@ Implemented in this slice:
 - The Rust parser, architecture model, reference resolution, semantic validation and view projection shared by the CLI and preview.
 - A VS Code preview opened with **Kontur: Open Preview**. It reflects unsaved edits, provides Rust-selected views and parameters, reports diagnostics, retains the last valid diagram as stale on errors, and preserves selection and pan/zoom through edits and webview recreation. Visible elements, correlated claims, definitions and evidence navigate to their source; the editor cursor highlights matching visible declarations.
 - Offline native CLI composition through importer-relative `!external "relative/path" as alias`, entry-relative source identities, direct-import symbol resolution and schema-4 JSON with per-workspace and import-alias provenance. See the [external workspace example](examples/external-workspaces/README.md) and [loading limits](docs/dsl-subset.md#native-cli-local-composition).
-- A Linux x64 VSIX containing the Rust service executable and browser assets. The preview loads reachable external dependencies from trusted local workspace roots, reflects open unsaved buffers and tracks dependency recovery. At runtime it needs no separately installed Rust/Cargo or Node.js, network service, account or license server.
+- A native VSIX containing the Rust service executable and browser assets. The preview loads reachable external dependencies from trusted local workspace roots, reflects open unsaved buffers and tracks dependency recovery. At runtime it needs no separately installed Rust/Cargo or Node.js, network service, account or license server.
 - A saved-file example and CI checks for formatting, linting, Rust/TypeScript contracts, package contents and browser behavior.
 
-Still planned: an LSP with completion, hover and navigation. Composition is local-file only: no Git fetching, remote loading or `!include`; CI must check out dependencies and pass allowed roots. Relationships remain non-navigable; derived relationship evidence is available from endpoint details. The current preview is supported on Linux x64 only. Mermaid layouts can be dense at Fit and may require zoom; layout parity or stability is not promised. See [the supported DSL](docs/dsl-subset.md), [migration fixtures and view notes](examples/migration/README.md), and [core/CLI/service contracts](docs/core-api.md).
+Still planned: an LSP with completion, hover and navigation. Composition is local-file only: no Git fetching, remote loading or `!include`; CI must check out dependencies and pass allowed roots. Relationships remain non-navigable; derived relationship evidence is available from endpoint details. The preview supports native Linux and macOS packages (x64 and arm64); additional hosts require acceptance testing. Mermaid layouts can be dense at Fit and may require zoom; layout parity or stability is not promised. See [the supported DSL](docs/dsl-subset.md), [migration fixtures and view notes](examples/migration/README.md), and [core/CLI/service contracts](docs/core-api.md).
 
 **Overall milestone acceptance:** A team opens its repository in VS Code, describes systems with containers and labeled relationships, and visualizes and edits them locally. Diagnostics are clear, and diagram elements/evidence link back to their source declarations. The current migration change still requires review and merge before it is delivered.
 
 ## Getting started
 
-Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The packaged VSIX targets Linux x64; its documented baseline is Ubuntu 26.04.1 x86-64 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
+Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The documented Linux x64 baseline is Ubuntu 26.04.1 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
 
 ```sh
+npm ci --prefix apps/preview
 cd apps/vscode
 npm ci
 npm run package
-code --install-extension kontur-vscode-preview-linux-x64-0.1.0.vsix
+code --install-extension "kontur-vscode-preview-$(node -p 'process.platform + \"-\" + process.arch')-0.1.0.vsix"
 ```
 
 Open a local `.dsl` or `.kontur` file and run **Kontur: Open Preview** from the Command Palette. The extension starts the bundled Rust preview service locally; it does not start a development server or write changes to source files. Select a declared view and applicable environment/stage parameters in the preview.

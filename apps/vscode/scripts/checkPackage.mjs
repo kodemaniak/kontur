@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { vsixTarget, vsixName } from './platform.mjs';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const vsixName = readdirSync(root).find((name) => name.endsWith('.vsix'));
-assert.ok(vsixName, 'expected a packaged VSIX');
+assert.ok(existsSync(resolve(root, vsixName)), `expected ${vsixName}`);
 const vsix = resolve(root, vsixName);
 const entries = execFileSync('unzip', ['-Z1', vsix], { encoding: 'utf8' }).trim().split('\n');
 const has = (path) => assert.ok(entries.includes(path), `VSIX is missing ${path}`);
@@ -21,12 +22,11 @@ has('extension/media/preview.css');
 has('extension/media/THIRD_PARTY_NOTICES.md');
 
 const manifest = read('extension.vsixmanifest');
-assert.match(manifest, /TargetPlatform="linux-x64"/);
+assert.ok(manifest.includes(`TargetPlatform="${vsixTarget}"`));
 const packageJson = JSON.parse(read('extension/package.json'));
 assert.equal(packageJson.engines.vscode, '^1.144.0');
 assert.equal(packageJson.capabilities.untrustedWorkspaces.supported, false);
-assert.match(packageJson.scripts.package, /--target linux-x64/);
-assert.match(read('extension/dist/extension.cjs'), /Linux x64/);
+assert.match(packageJson.scripts.package, /scripts\/package\.mjs/);
 has('extension/LICENSE.txt');
 
 const ignoreRules = readFileSync(resolve(root, '.vscodeignore'), 'utf8');

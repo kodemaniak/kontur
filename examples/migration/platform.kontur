@@ -1,0 +1,24 @@
+workspace "Bookshop Platform" {
+    namespace "demo.bookshop-platform"
+    !impliedRelationships false
+
+    model {
+        platformTeam = team "Platform Engineering"
+        noa = person "Noa Meyer"
+        shop = system "Platform Bookshop" {
+            description "Platform team's view of the Bookshop system."
+            stages dev, stage, prod
+            owner platformTeam source "Platform catalog"
+            technicalOwner noa
+        }
+        core = platform "Core Platform" {
+            capability messaging "Event Streaming" { technology "Kafka" }
+            environment shared "Shared"
+            environment production "Production"
+        }
+    }
+
+    views {
+        platformCapabilities "Platform catalog" { stage prod scope core autoLayout lr }
+    }
+}

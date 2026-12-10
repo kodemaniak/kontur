@@ -7,7 +7,7 @@ import {
 } from './presenter';
 
 type HostStateMessage =
-  | { type: 'pending'; revision: number }
+  | { type: 'pending'; revision: number; selection: { viewKey: string; parameters: Record<string, string> } | null }
   | { type: 'result'; revision: number; result: unknown }
   | { type: 'host-error'; revision: number; message: string };
 type EditorSelectionMessage = { type: 'editor-selection'; revision: number; id: string | null };
@@ -47,6 +47,7 @@ function persist(): void {
 presenter = mountPreview(root, undefined, {
   onStateChange: persist,
   onNavigate: (id, revision) => vscode.postMessage({ type: 'navigate-to-source', id, revision }),
+  onSelectView: (selection) => vscode.postMessage({ type: 'select-view', selection }),
 });
 
 window.addEventListener('message', ({ data }: MessageEvent<unknown>) => {
@@ -82,7 +83,7 @@ void (async () => {
 
 function applyHostMessage(message: HostStateMessage): void {
   if (message.type === 'pending') {
-    presenter.markPending(message.revision);
+    presenter.markPending(message.revision, message.selection);
   } else if (message.type === 'host-error') {
     presenter.showHostError(message.revision, message.message);
   } else {
@@ -101,7 +102,7 @@ function readPersistedState(value: unknown, expectedDocumentUri: string | undefi
     || !isPositiveRevision(value.revision) || !isViewport(value.viewport)) return undefined;
   try {
     const result = parsePreviewJson(JSON.stringify(value.result));
-    if (result.status !== 'ok') return undefined;
+    if (result.schemaVersion === 5 || result.status !== 'ok') return undefined;
     return { revision: value.revision, result, viewport: value.viewport };
   } catch {
     return undefined;
@@ -112,12 +113,21 @@ function isHostMessage(value: unknown): value is HostMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const message = value as Record<string, unknown>;
   if (!isPositiveRevision(message.revision)) return false;
-  if (message.type === 'pending') return hasExactKeys(message, ['type', 'revision']);
+  if (message.type === 'pending') return hasExactKeys(message, ['type', 'revision', 'selection'])
+    && isRequestedSelection(message.selection);
   if (message.type === 'result') return hasExactKeys(message, ['type', 'revision', 'result']);
   if (message.type === 'editor-selection') return hasExactKeys(message, ['type', 'revision', 'id'])
     && (message.id === null || (typeof message.id === 'string' && message.id.length > 0));
   return message.type === 'host-error' && hasExactKeys(message, ['type', 'revision', 'message'])
     && typeof message.message === 'string' && message.message.length > 0;
+}
+
+function isRequestedSelection(value: unknown): value is { viewKey: string; parameters: Record<string, string> } | null {
+  if (value === null) return true;
+  if (!isRecord(value) || !hasExactKeys(value, ['viewKey', 'parameters'])
+    || typeof value.viewKey !== 'string' || value.viewKey.length === 0 || !isRecord(value.parameters)) return false;
+  return Object.entries(value.parameters).every(([key, parameter]) =>
+    ['environment', 'stage'].includes(key) && typeof parameter === 'string');
 }
 
 function isPositiveRevision(value: unknown): value is number {

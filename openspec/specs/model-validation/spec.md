@@ -62,3 +62,18 @@ Each supported container view SHALL have a nonempty key unique within its declar
 #### Scenario: Duplicate view key
 - **WHEN** directly constructed view definitions share a key
 - **THEN** validation reports the duplicate rather than selecting one definition arbitrarily
+
+### Requirement: Validate expanded Kontur concepts and correlations
+The pure validator SHALL validate the expanded architecture model, including type-specific containment, relationship endpoints and kinds, view scopes and parameters, source-attributed claims, and consumer-owned correlation members. Correlation members SHALL be distinct compatible software systems from direct imports and groups SHALL be disjoint; local, nested or incompatible members SHALL be errors. Validation SHALL preserve input records, return deterministic source-associated diagnostics, and SHALL NOT infer identity, choose claim winners, perform I/O or repair invalid models. Compatible members with conflicting scalar claims SHALL remain valid for reconciliation.
+
+#### Scenario: Invalid view parameter
+- **WHEN** a view names an environment or stage not declared for its scope
+- **THEN** validation reports the invalid reference at its source occurrence without selecting a fallback
+
+#### Scenario: Correlation crosses inaccessible import boundary
+- **WHEN** a consumer correlation refers to an element reachable only through a transitive import
+- **THEN** validation rejects it unless the consumer directly imports that workspace
+
+#### Scenario: Preserve conflicting claims
+- **WHEN** a valid model contains different source-attributed singular claims for one correlated identity
+- **THEN** validation does not overwrite or reject the claims solely for disagreement; reconciliation reports them as a conflict

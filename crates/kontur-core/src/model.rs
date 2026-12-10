@@ -44,6 +44,159 @@ pub enum ElementKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchitectureElementKind {
+    SoftwareSystem,
+    Organization,
+    Team,
+    Person,
+    Actor,
+    Platform,
+    Container,
+    Service,
+    Datastore,
+    Component,
+    Api,
+    BusinessProcess,
+    DeploymentEnvironment,
+    DeploymentNode,
+    InfrastructureNode,
+    ContainerInstance,
+    SoftwareSystemInstance,
+    Capability,
+    Environment,
+    Topic,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchitectureRelationshipKind {
+    PartOf,
+    DevelopedBy,
+    OperatedBy,
+    ProvidedBy,
+    Customer,
+    BasedOn,
+    SupportedBy,
+    Provides,
+    Consumes,
+    Publishes,
+    Subscribes,
+    DependsOn,
+    UsesCapability,
+    RunsIn,
+    Flow,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MetadataValue {
+    pub value: String,
+    pub kind: MetadataValueKind,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataValueKind {
+    String,
+    Identifier,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchitectureProperty {
+    pub name: String,
+    pub values: Vec<MetadataValue>,
+    pub references: Vec<(ElementId, SourceSpan)>,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Responsibility {
+    pub role: String,
+    pub target_id: ElementId,
+    pub source: SourceSpan,
+    pub target_source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchitectureElement {
+    pub id: ElementId,
+    pub kind: ArchitectureElementKind,
+    pub name: String,
+    pub name_source: SourceSpan,
+    pub definition_id: Option<ElementId>,
+    pub definition_source: Option<SourceSpan>,
+    pub parent_id: Option<ElementId>,
+    pub properties: Vec<ArchitectureProperty>,
+    pub stages: Vec<MetadataValue>,
+    pub responsibilities: Vec<Responsibility>,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchitectureRelationship {
+    pub id: RelationshipId,
+    pub source_id: ElementId,
+    pub target_id: ElementId,
+    pub kind: ArchitectureRelationshipKind,
+    pub description: Option<String>,
+    pub properties: Vec<ArchitectureProperty>,
+    pub source: SourceSpan,
+    pub source_endpoint: SourceSpan,
+    pub target_endpoint: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchitectureViewDefinition {
+    pub kind: ArchitectureViewKind,
+    pub key: ViewKey,
+    pub scope_id: Option<ElementId>,
+    pub scope_source: Option<SourceSpan>,
+    pub environment_id: Option<ElementId>,
+    pub environment_source: Option<SourceSpan>,
+    pub stage: Option<String>,
+    pub stage_source: Option<SourceSpan>,
+    pub includes: Vec<ElementId>,
+    pub include_sources: Vec<SourceSpan>,
+    pub include_all: bool,
+    pub layout_direction: Option<String>,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchitectureViewKind {
+    Landscape,
+    Containers,
+    Components,
+    Apis,
+    Ownership,
+    Deployment,
+    PlatformCapabilities,
+    TechnicalDependencies,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlatformBinding {
+    pub source_id: ElementId,
+    pub stage: String,
+    pub stage_source: SourceSpan,
+    pub capability_id: ElementId,
+    pub environment_id: ElementId,
+    pub evidence: Option<String>,
+    pub source: SourceSpan,
+    pub source_endpoint: SourceSpan,
+    pub capability_endpoint: SourceSpan,
+    pub environment_endpoint: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IdentityCorrelation {
+    pub id: ElementId,
+    pub consumer_workspace: WorkspaceId,
+    pub members: Vec<(ElementId, SourceSpan)>,
+    pub description: Option<MetadataValue>,
+    pub responsibilities: Vec<Responsibility>,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LayoutDirection {
     LeftToRight,
 }
@@ -88,6 +241,11 @@ pub struct Workspace {
     pub elements: Vec<Element>,
     pub relationships: Vec<Relationship>,
     pub views: Vec<ViewDefinition>,
+    pub architecture_elements: Vec<ArchitectureElement>,
+    pub architecture_relationships: Vec<ArchitectureRelationship>,
+    pub architecture_views: Vec<ArchitectureViewDefinition>,
+    pub platform_bindings: Vec<PlatformBinding>,
+    pub correlations: Vec<IdentityCorrelation>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,6 +270,65 @@ pub struct ComposedModel {
     pub main_workspace: WorkspaceId,
     pub workspaces: Vec<WorkspaceDefinition>,
     pub imports: Vec<WorkspaceImport>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProjectionParameters {
+    pub environment_id: Option<ElementId>,
+    pub stage: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedArchitectureElement {
+    pub workspace_id: WorkspaceId,
+    pub element: ArchitectureElement,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedArchitectureBoundary {
+    pub workspace_id: WorkspaceId,
+    pub id: ElementId,
+    pub source_id: ElementId,
+    pub members: Vec<ElementId>,
+    pub assertion_source: Option<SourceSpan>,
+    pub name: String,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedArchitectureRelationship {
+    pub workspace_id: Option<WorkspaceId>,
+    pub id: Option<RelationshipId>,
+    pub source_id: ElementId,
+    pub target_id: ElementId,
+    pub original_source_id: ElementId,
+    pub original_target_id: ElementId,
+    pub kind: ArchitectureRelationshipKind,
+    pub description: Option<String>,
+    pub derived: bool,
+    pub evidence: Vec<SourceSpan>,
+    pub source: SourceSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchitectureProjection {
+    pub view_workspace: WorkspaceId,
+    pub key: ViewKey,
+    pub kind: ArchitectureViewKind,
+    pub scope_id: Option<ElementId>,
+    pub environment_id: Option<ElementId>,
+    pub stage: Option<String>,
+    pub elements: Vec<ProjectedArchitectureElement>,
+    pub boundaries: Vec<ProjectedArchitectureBoundary>,
+    pub relationships: Vec<ProjectedArchitectureRelationship>,
+    pub correlation_groups: Vec<ProjectedCorrelationGroup>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedCorrelationGroup {
+    pub id: ElementId,
+    pub members: Vec<(ElementId, SourceSpan)>,
+    pub assertion_source: SourceSpan,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

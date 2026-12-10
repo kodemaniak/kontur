@@ -1,0 +1,122 @@
+workspace "Bookshop" {
+    namespace "demo.bookshop"
+    !impliedRelationships false
+
+    model {
+        harbor = organization "Harbor Books" { external true }
+        commerce = team "Commerce Team" { email "commerce@example.invalid" }
+        operations = team "Operations Team"
+        anna = person "Anna Berger"
+        lee = person "Lee Meyer"
+        reader = actor "Reader"
+
+        commerce partOf harbor { source "Organization directory" }
+        anna partOf commerce
+
+        shop = system "Bookshop" {
+            description "Accepts customer orders and coordinates fulfillment."
+            stages dev, stage, prod
+            owner commerce source "Architecture model"
+            businessOwner anna
+            technicalTeam operations
+
+            web = container "Storefront" { technology "React" }
+            orders = service "Order Service" {
+                technology "Rust"
+                responsibilities { architect lee }
+                checkout = component "Checkout Handler"
+                repository = component "Order Repository"
+            }
+            database = datastore "Orders Database" {
+                technology "PostgreSQL"
+                kind "Database"
+                tags "Database"
+            }
+
+            events = api "Order Events" {
+                mode async
+                protocol kafka
+                lifecycle active
+                contract asyncapi "./contracts/orders.yaml"
+                owner commerce
+                usesCapability core.messaging
+                topic created "orders.created"
+            }
+            orders publishes events.created
+        }
+
+        shipping = system "Shipping" {
+            owner operations
+            fulfillment = service "Fulfillment" { technology "Go" }
+        }
+        dispatch = businessProcess "Fulfill a book order" {
+            owner operations
+            description "Pick, pack and ship a confirmed order."
+        }
+        ordersApi = api "Orders API" {
+            mode sync
+            protocol http
+            style rest
+            interaction requestResponse
+            contract openapi "./contracts/orders-api.yaml"
+            lifecycle active
+            owner commerce
+        }
+        reader -> shop.web "Browses and orders books"
+        shop.web consumes ordersApi { operations "listOrders", "createOrder" }
+        shop.orders provides ordersApi
+        shop.orders dependsOn shop.database "Stores orders"
+        shipping.fulfillment subscribes shop.events.created
+        dispatch supportedBy shipping
+        dispatch customer harbor
+        shop developedBy harbor
+        shop operatedBy operations { source "Operations catalog" }
+        dispatch providedBy operations
+
+        platform core "Core Platform" {
+            productOwner anna
+            technicalTeam operations
+            capability messaging "Event Streaming" { technology "Kafka" }
+            environment shared "Shared"
+            environment production "Production"
+        }
+
+        development = deploymentEnvironment "Development" {
+            laptop = deploymentNode "Developer laptop" {
+                technology "Docker Compose"
+                storeInstance = containerInstance shop.web
+                ordersInstance = containerInstance shop.orders
+            }
+        }
+        production = deploymentEnvironment "Production" {
+            cluster = deploymentNode "Kubernetes cluster" {
+                technology "Kubernetes"
+                ingress = infrastructureNode "Ingress controller"
+                app = deploymentNode "bookshop namespace" {
+                    storeInstance = containerInstance shop.web
+                    ordersInstance = containerInstance shop.orders
+                }
+            }
+        }
+        production.cluster.ingress -> production.cluster.app.storeInstance "Routes HTTPS"
+        production.cluster runsIn core.production { source "Platform catalog" }
+        ordersApi usesCapability core.messaging
+    }
+
+    bindings {
+        shop.events@dev uses core.messaging@core.shared
+        shop.events@stage uses core.messaging@core.shared
+        shop.events@prod uses core.messaging@core.production
+    }
+
+    views {
+        landscape "System landscape" { include * autoLayout lr }
+        containers "Bookshop containers" { scope shop autoLayout rl }
+        components "Order components" { scope shop.orders autoLayout tb }
+        apis "Bookshop APIs" { scope ordersApi autoLayout bt }
+        ownership "Ownership" { autoLayout tb }
+        deployment "Production deployment" { environment production stage prod scope shop autoLayout lr }
+        platformCapabilities "Platform capabilities" { stage prod scope core autoLayout lr }
+        technicalDependencies "Technical dependencies" { stage dev scope core autoLayout rl }
+    }
+}

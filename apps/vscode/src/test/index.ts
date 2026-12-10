@@ -196,11 +196,116 @@ export async function run(): Promise<void> {
     await waitUntil(() => !processExists(servicePid), 'the preview child should stop when its panel closes');
 
     await exerciseExternalWorkspacePreview(workspace.uri.fsPath, directory, webviewTabs, waitForWebview);
+    await exerciseMigrationPreview(workspace.uri.fsPath, webviewTabs, waitForWebview, browser);
   } finally {
     await browser?.close();
     if (webviewTabs().length > 0) await vscode.window.tabGroups.close(webviewTabs());
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+async function exerciseMigrationPreview(
+  repoRoot: string,
+  webviewTabs: () => vscode.Tab[],
+  waitForWebview: () => Promise<vscode.Tab[]>,
+  browser: Browser | undefined,
+): Promise<void> {
+  assert.ok(browser, 'the VSIX smoke should have an attached browser');
+  const entryPath = join(repoRoot, 'examples/migration/company.kontur');
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(entryPath));
+  const editor = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  await vscode.commands.executeCommand('kontur.openPreview');
+  assert.equal((await waitForWebview()).length, 1, 'the migration fixture should open in the packaged preview');
+  await vscode.commands.executeCommand('workbench.action.focusRightGroup');
+  const cdp = await connectToWebview(browser, document.uri.toString());
+  const viewKeys = [
+    'Company landscape', 'Bookshop containers', 'Order components', 'Bookshop APIs',
+    'Ownership', 'Production deployment', 'Platform capabilities', 'Technical dependencies',
+  ];
+  await waitForBrowser(cdp, 'document.querySelectorAll("#view-select option").length',
+    (value) => value === 8, 'all eight migration views to be present in the packaged extension');
+
+  for (const viewKey of viewKeys) {
+    await cdp.evaluate(`(() => {
+      const select = document.querySelector('#view-select');
+      select.value = ${JSON.stringify(viewKey)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitForBrowser(cdp, 'document.querySelector("#view-title")?.textContent ?? ""',
+      (value) => String(value).startsWith(viewKey), `the packaged ${viewKey} projection`);
+    await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+      (value) => value === 'false', `${viewKey} to finish rendering as current`);
+  }
+
+  await cdp.evaluate(`(() => {
+    const select = document.querySelector('#view-select');
+    select.value = 'Production deployment';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitForBrowser(cdp, 'document.querySelector("#view-title")?.textContent ?? ""',
+    (value) => String(value).startsWith('Production deployment'), 'the packaged deployment view');
+
+  for (const [selector, label] of [['#environment-select', 'deployment environment'], ['#stage-select', 'application stage']]) {
+    const option = await cdp.evaluate(`(() => {
+      const select = document.querySelector(${JSON.stringify(selector)});
+      if (select.hidden) return null;
+      const desired = ${JSON.stringify(label === 'deployment environment' ? 'Development' : 'dev')};
+      return [...select.options].find(option => option.textContent?.includes(desired))?.value ?? null;
+    })()`);
+    if (option !== null) {
+      await cdp.evaluate(`(() => {
+        const select = document.querySelector(${JSON.stringify(selector)});
+        select.value = ${JSON.stringify(option)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      if (label === 'application stage') {
+        await waitForBrowser(cdp, 'document.querySelector("#diagram")?.textContent ?? ""',
+          (value) => String(value).includes('Developer laptop'), `the selected ${label} projection`);
+      }
+    }
+  }
+
+  await cdp.evaluate(`(() => {
+    const select = document.querySelector('#view-select');
+    select.value = 'Company landscape';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitForBrowser(cdp, 'document.querySelector("#view-title")?.textContent ?? ""',
+    (value) => String(value).startsWith('Company landscape'), 'the packaged correlation landscape');
+
+  await cdp.evaluate(`(() => {
+    const item = [...document.querySelectorAll('#diagram [data-element-id]')]
+      .find(node => node.dataset.elementId?.endsWith('#bookshop_identity'));
+    item?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  })()`);
+  await waitForBrowser(cdp, 'document.querySelector("#details")?.textContent ?? ""',
+    (value) => String(value).includes('Correlated claims'), 'the consumer correlation claim details');
+  const claimText = await cdp.evaluate('document.querySelector("#details")?.textContent ?? ""');
+  assert.match(String(claimText), /conflict/i, 'conflicting claim variants should be visible without a winner');
+  assert.match(String(claimText), /Open .* evidence/, 'claim evidence should have accessible navigation actions');
+
+  const assertionStart = document.getText().indexOf('bookshop_identity = sameSystem');
+  await cdp.evaluate(`(() => [...document.querySelectorAll('#details button')]
+    .find(button => button.textContent === 'Open consumer assertion')?.click())()`);
+  await waitUntil(() => vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()
+    && vscode.window.activeTextEditor.selection.start.line === document.positionAt(assertionStart).line,
+    'the packaged correlation assertion to navigate to its source');
+  assert.equal(vscode.window.activeTextEditor?.document.uri.toString(), document.uri.toString());
+  assert.equal(webviewTabs().length, 1);
+
+  const validText = document.getText();
+  const lastValidSvg = await cdp.evaluate('document.querySelector("#diagram svg")?.outerHTML');
+  await replaceDocument(editor, 'workspace {');
+  await waitForBrowser(cdp, 'document.querySelector("#diagnostics")?.textContent ?? ""',
+    (value) => String(value).includes('syntax'), 'expanded DSL syntax errors in the packaged preview');
+  assert.equal(await cdp.evaluate('document.querySelector("#status")?.dataset.stale'), 'true');
+  assert.equal(await cdp.evaluate('document.querySelector("#diagram svg")?.outerHTML'), lastValidSvg,
+    'invalid expanded DSL must keep the last valid diagram');
+  await replaceDocument(editor, validText);
+  await waitForBrowser(cdp, 'document.querySelector("#status")?.dataset.stale',
+    (value) => value === 'false', 'expanded DSL recovery in the packaged preview');
+  await waitForBrowser(cdp, 'document.querySelector("#view-title")?.textContent ?? ""',
+    (value) => String(value).startsWith('Company landscape'), 'the selected view after expanded DSL recovery');
 }
 
 async function exerciseExternalWorkspacePreview(

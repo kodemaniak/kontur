@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use kontur_cli::{
     compile_preview,
     protocol::{
-        ComposedResult, PreviewRequest, PreviewResponse, PreviewResult, ServiceDependency,
-        ServiceResult,
+        ComposedResult, ExpandedResult, PreviewRequest, PreviewResponse, PreviewResult,
+        ServiceDependency, ServiceResult,
     },
 };
+use kontur_core::composition::ParsedComposition;
 use kontur_core::diagnostic::{Diagnostic, DiagnosticCode};
-use kontur_core::model::ViewKey;
+use kontur_core::model::{ElementId, ProjectionParameters, ViewKey};
+use kontur_core::source::SourceCollection;
 use kontur_core::{compile_composed_view, compile_view};
 use serde::Serialize;
 
@@ -58,7 +60,7 @@ fn preview_service() -> Result<(), String> {
 
         let request: PreviewRequest =
             serde_json::from_slice(&frame).map_err(|_| "invalid request envelope")?;
-        if request.schema_version != 2 {
+        if request.schema_version != 3 {
             return Err("unsupported request schema version".into());
         }
         if request.revision == 0 || request.revision > MAX_SAFE_REVISION {
@@ -77,6 +79,7 @@ fn compile_composition_request(request: PreviewRequest) -> Result<PreviewRespons
         return Err("request exceeds document or allowed-root count limits".into());
     }
     let entry = file_uri_to_path(&request.entry_uri)?;
+    let selection = request.selection;
     let mut snapshots = HashMap::new();
     let mut total_text = 0usize;
     for document in request.documents {
@@ -112,7 +115,29 @@ fn compile_composition_request(request: PreviewRequest) -> Result<PreviewRespons
             let entry_unit = &loaded.composition.units[0];
             let is_composed = entry_unit.workspace.namespace.is_some()
                 || !entry_unit.workspace.externals.is_empty();
-            let result = if is_composed {
+            let is_expanded = !entry_unit.workspace.architecture_views.is_empty()
+                || !entry_unit.workspace.expanded_elements.is_empty()
+                || !entry_unit.workspace.correlations.is_empty();
+            let result = if is_expanded {
+                compile_expanded_request(&loaded.composition, &loaded.sources, selection)
+            } else if selection.is_some() {
+                let diagnostic = Diagnostic::error(
+                    DiagnosticCode::ViewNotFound,
+                    "Explicit expanded-view selection is unavailable for this legacy source.",
+                    None,
+                );
+                if is_composed {
+                    ServiceResult::Composed(ComposedResult::failure(
+                        std::slice::from_ref(&diagnostic),
+                        &loaded.sources,
+                    ))
+                } else {
+                    ServiceResult::Legacy(PreviewResult::failure(
+                        std::slice::from_ref(&diagnostic),
+                        None,
+                    ))
+                }
+            } else if is_composed {
                 match sole_view_key(&entry_unit.workspace.views) {
                     Ok(key) => match compile_composed_view(&loaded.composition, &key) {
                         Ok(view) => ServiceResult::Composed(ComposedResult::success(
@@ -184,12 +209,161 @@ fn compile_composition_request(request: PreviewRequest) -> Result<PreviewRespons
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(PreviewResponse {
-        schema_version: 2,
+        schema_version: 3,
         revision: request.revision,
         entry_uri: request.entry_uri,
         result,
         dependencies,
     })
+}
+
+fn compile_expanded_request(
+    composition: &ParsedComposition,
+    sources: &SourceCollection,
+    selection: Option<kontur_cli::protocol::ViewSelection>,
+) -> ServiceResult {
+    let failure = |diagnostics: &[Diagnostic], main_id: String, workspaces, imports, views| {
+        ServiceResult::Expanded(ExpandedResult::failure(
+            views,
+            selection_json(selection.as_ref()),
+            diagnostics,
+            sources,
+            main_id,
+            workspaces,
+            imports,
+        ))
+    };
+    let model = match kontur_core::resolve::resolve_composition(composition) {
+        Ok(model) => model,
+        Err(diagnostics) => {
+            return failure(
+                &diagnostics,
+                String::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+        }
+    };
+    let workspace_dtos = model
+        .workspaces
+        .iter()
+        .map(|workspace| kontur_cli::protocol::ComposedWorkspaceDto {
+            id: workspace.id.0.clone(),
+            name: workspace.name.clone(),
+        })
+        .collect::<Vec<_>>();
+    let import_dtos = model
+        .imports
+        .iter()
+        .filter(|import| import.importer == model.main_workspace)
+        .map(|import| kontur_cli::protocol::ComposedImportDto {
+            workspace_id: import.target.0.clone(),
+            alias: import.alias.clone(),
+        })
+        .collect::<Vec<_>>();
+    let main_id = model.main_workspace.0.clone();
+    let views = ExpandedResult::view_descriptors(&model, sources);
+    let errors = kontur_core::validate::validate_composition(&model);
+    if !errors.is_empty() {
+        return failure(&errors, main_id, workspace_dtos, import_dtos, views);
+    }
+    let correlation_index = match kontur_core::reconcile::correlate(&model) {
+        Ok(index) => index,
+        Err(diagnostics) => {
+            return failure(&diagnostics, main_id, workspace_dtos, import_dtos, views);
+        }
+    };
+    let claims = match kontur_core::reconcile::reconcile(&model, &correlation_index) {
+        Ok(claims) => claims,
+        Err(diagnostics) => {
+            return failure(&diagnostics, main_id, workspace_dtos, import_dtos, views);
+        }
+    };
+    let Some(main) = model
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.id == model.main_workspace)
+    else {
+        let diagnostic = Diagnostic::error(
+            DiagnosticCode::Composition,
+            "The main workspace is missing.",
+            None,
+        );
+        return failure(&[diagnostic], main_id, workspace_dtos, import_dtos, views);
+    };
+    let selected_view = if let Some(selection) = &selection {
+        main.workspace
+            .architecture_views
+            .iter()
+            .find(|view| view.key.0 == selection.view_key)
+    } else {
+        main.workspace.architecture_views.first()
+    };
+    let Some(view) = selected_view else {
+        let diagnostic = Diagnostic::error(
+            DiagnosticCode::ViewNotFound,
+            selection.as_ref().map_or_else(
+                || "Main workspace has no architecture views.".to_owned(),
+                |selection| {
+                    format!(
+                        "Architecture view `{}` was not found in the main workspace.",
+                        selection.view_key
+                    )
+                },
+            ),
+            None,
+        );
+        return failure(&[diagnostic], main_id, workspace_dtos, import_dtos, views);
+    };
+    let mut parameters = ProjectionParameters::default();
+    if let Some(selection) = &selection {
+        for (name, value) in &selection.parameters {
+            match name.as_str() {
+                "environment" => parameters.environment_id = Some(ElementId(value.clone())),
+                "stage" => parameters.stage = Some(value.clone()),
+                _ => {
+                    let diagnostic = Diagnostic::error(
+                        DiagnosticCode::Host,
+                        format!("Unknown view parameter `{name}`."),
+                        Some(view.source.clone()),
+                    );
+                    return failure(&[diagnostic], main_id, workspace_dtos, import_dtos, views);
+                }
+            }
+        }
+    }
+    let key = ViewKey(view.key.0.clone());
+    match kontur_core::view::project_architecture_with_correlations(
+        &model,
+        &key,
+        &parameters,
+        &correlation_index,
+    ) {
+        Ok(projection) => ServiceResult::Expanded(ExpandedResult::success(
+            &projection,
+            &model,
+            &claims,
+            &key,
+            sources,
+        )),
+        Err(diagnostics) => failure(&diagnostics, main_id, workspace_dtos, import_dtos, views),
+    }
+}
+
+fn selection_json(selection: Option<&kontur_cli::protocol::ViewSelection>) -> serde_json::Value {
+    match selection {
+        Some(selection) => serde_json::json!({
+            "viewKey": selection.view_key,
+            "parameters": {
+                "environment": selection.parameters.get("environment"),
+                "stage": selection.parameters.get("stage"),
+            }
+        }),
+        None => {
+            serde_json::json!({"viewKey": "unselected", "parameters": {"environment": null, "stage": null}})
+        }
+    }
 }
 
 fn sole_view_key(views: &[kontur_core::parser::ParsedView]) -> Result<ViewKey, Diagnostic> {

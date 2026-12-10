@@ -1,10 +1,22 @@
 import mermaid from 'mermaid';
-import type { DiagnosticDto, PreviewResult } from './contract';
-import { buildMermaidDefinition } from './mermaid';
+import {
+  claimEvidenceTargetId,
+  definitionTargetId,
+  definitionReferenceTargetId,
+  relationshipEvidenceTargetId,
+  type ArchitectureProjectionDto,
+  type ComposedViewDto,
+  type DiagnosticDto,
+  type ExpandedPreviewResult,
+  type ExpandedViewDescriptorDto,
+  type PreviewResult,
+  type ResolvedViewDto,
+} from './contract';
+import { buildArchitectureMermaidDefinition, buildMermaidDefinition } from './mermaid';
 
 export type DiagramRenderer = (id: string, definition: string) => Promise<{ svg: string }>;
 export type PreviewPresenter = {
-  markPending(revision: number): void;
+  markPending(revision: number, selection?: { viewKey: string; parameters: Record<string, string> } | null): void;
   applyResult(revision: number, result: PreviewResult): Promise<void>;
   showHostError(revision: number, message: string): void;
   setSourceSelection(revision: number, id: string | null): void;
@@ -53,12 +65,19 @@ const renderMermaid: DiagramRenderer = (id, definition) => mermaid.render(id, de
 export function mountPreview(
   root: HTMLElement,
   render: DiagramRenderer = renderMermaid,
-  options: { onReload?: () => void; onStateChange?: () => void; onNavigate?: (id: string, revision: number) => void } = {},
+  options: {
+    onReload?: () => void; onStateChange?: () => void;
+    onNavigate?: (id: string, revision: number) => void;
+    onSelectView?: (selection: { viewKey: string; parameters: Record<string, string> }) => void;
+  } = {},
 ): PreviewPresenter {
   root.innerHTML = `
     <header>
       <div class="brand"><strong>kontur</strong><span>local architecture preview</span><span id="build-stamp"></span></div>
       <div class="actions">
+        <label for="view-select">View</label><select id="view-select" aria-label="Architecture view"></select>
+        <label id="environment-label" for="environment-select" hidden>Environment</label><select id="environment-select" aria-label="Deployment environment" hidden></select>
+        <label id="stage-label" for="stage-select" hidden>Stage</label><select id="stage-select" aria-label="Application stage" hidden></select>
         <button id="reload" type="button">Reload</button>
         <span class="divider" aria-hidden="true"></span>
         <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
@@ -68,11 +87,12 @@ export function mountPreview(
     </header>
     <main>
       <section class="workspace" aria-label="Architecture view">
-        <div class="canvas-toolbar"><span>Container view</span><span>Scroll to zoom · drag to pan</span></div>
+          <div class="canvas-toolbar"><span id="view-title">Architecture view</span><span>Scroll to zoom · drag to pan</span></div>
         <div id="diagram" aria-label="Architecture diagram"></div>
         <output id="status" role="status" aria-live="polite" data-stale="false">Loading…</output>
       </section>
       <aside id="diagnostics" aria-label="Diagnostics" aria-live="polite"></aside>
+      <aside id="details" aria-label="Architecture details" aria-live="polite"></aside>
     </main>
   `;
   root.querySelector<HTMLElement>('#build-stamp')!.textContent = document.querySelector<HTMLMetaElement>('meta[name="kontur-build-stamp"]')?.content ?? '';
@@ -82,6 +102,13 @@ export function mountPreview(
   const diagram = root.querySelector<HTMLElement>('#diagram')!;
   const status = root.querySelector<HTMLOutputElement>('#status')!;
   const diagnostics = root.querySelector<HTMLElement>('#diagnostics')!;
+  const details = root.querySelector<HTMLElement>('#details')!;
+  const viewSelect = root.querySelector<HTMLSelectElement>('#view-select')!;
+  const environmentSelect = root.querySelector<HTMLSelectElement>('#environment-select')!;
+  const stageSelect = root.querySelector<HTMLSelectElement>('#stage-select')!;
+  const environmentLabel = root.querySelector<HTMLLabelElement>('#environment-label')!;
+  const stageLabel = root.querySelector<HTMLLabelElement>('#stage-label')!;
+  const viewTitle = root.querySelector<HTMLElement>('#view-title')!;
   const reloadButton = root.querySelector<HTMLButtonElement>('#reload')!;
   reloadButton.hidden = !options.onReload;
 
@@ -97,6 +124,160 @@ export function mountPreview(
   let sourceSelection: { revision: number; id: string | null } | undefined;
   let disposed = false;
   const boundaryStrokeSnapshots = new WeakMap<SVGElement, BoundaryStrokeSnapshot>();
+  let controlsReady = false;
+
+  function selectViewFromControls(): void {
+    if (!controlsReady || !lastValidResult || lastValidResult.schemaVersion !== 5) return;
+    const parameters: Record<string, string> = {};
+    if (!environmentSelect.hidden && environmentSelect.value) parameters.environment = environmentSelect.value;
+    if (!stageSelect.hidden && stageSelect.value) parameters.stage = stageSelect.value;
+    options.onSelectView?.({ viewKey: viewSelect.value, parameters });
+  }
+
+  function updateViewControls(result: {
+    views: ExpandedViewDescriptorDto[];
+    selection: ExpandedPreviewResult['selection'];
+  }, updateTitle = true): void {
+    const selected = result.selection;
+    viewSelect.replaceChildren(...result.views.map((view) => {
+      const option = root.ownerDocument.createElement('option');
+      option.value = view.key;
+      option.textContent = `${view.key} · ${view.kind}`;
+      return option;
+    }));
+    viewSelect.value = selected.viewKey;
+    const descriptor = result.views.find((view) => view.key === selected.viewKey);
+    const hasEnvironment = descriptor?.environmentChoices.length;
+    environmentSelect.hidden = environmentLabel.hidden = !hasEnvironment;
+    environmentSelect.replaceChildren(...(descriptor?.environmentChoices ?? []).map(({ id, name }) => {
+      const option = root.ownerDocument.createElement('option'); option.value = id; option.textContent = name; return option;
+    }));
+    environmentSelect.value = selected.parameters.environment ?? '';
+    const hasStage = descriptor?.stageChoices.length;
+    stageSelect.hidden = stageLabel.hidden = !hasStage;
+    stageSelect.replaceChildren(...(descriptor?.stageChoices ?? []).map((stage) => {
+      const option = root.ownerDocument.createElement('option'); option.value = stage; option.textContent = stage; return option;
+    }));
+    stageSelect.value = selected.parameters.stage ?? '';
+    if (updateTitle) viewTitle.textContent = `${selected.viewKey} · ${descriptor?.kind ?? 'architecture'}`;
+    controlsReady = true;
+  }
+
+  function renderClaimDetails(result: Extract<ExpandedPreviewResult, { status: 'ok' }>): void {
+    details.replaceChildren();
+    if (!result.claims.correlations.length) return;
+    const heading = root.ownerDocument.createElement('h2'); heading.textContent = 'Correlated claims';
+    const list = root.ownerDocument.createElement('ul');
+    for (const group of result.claims.correlations) {
+      const item = root.ownerDocument.createElement('li');
+      const title = root.ownerDocument.createElement('strong'); title.textContent = group.label;
+      item.append(title);
+      for (const member of group.members) {
+        const button = root.ownerDocument.createElement('button');
+        button.type = 'button'; button.textContent = `Open member ${member}`;
+        button.addEventListener('click', () => options.onNavigate?.(member, lastValidRevision), { signal });
+        item.append(button);
+      }
+      for (const field of ['name', 'description'] as const) {
+        const claim = group[field];
+        for (const [variantIndex, variant] of claim.variants.entries()) {
+          const line = root.ownerDocument.createElement('p');
+          line.textContent = `${field}${claim.status === 'conflict' ? ' conflict' : ''}: ${variant.value}`;
+          item.append(line);
+          for (const [evidenceIndex, evidence] of variant.evidence.entries()) {
+            const button = root.ownerDocument.createElement('button');
+            button.type = 'button';
+            button.textContent = `Open ${field} evidence ${evidence.sourceId}:${evidence.location.line}:${evidence.location.column}`;
+            button.addEventListener('click', () => options.onNavigate?.(
+              claimEvidenceTargetId(group.id, field, variantIndex, evidenceIndex), lastValidRevision,
+            ), { signal });
+            item.append(button);
+          }
+        }
+      }
+      for (const [index, responsibility] of group.responsibilities.entries()) {
+        const line = root.ownerDocument.createElement('p');
+        line.textContent = `Responsibility: ${responsibility.role} → ${responsibility.assigneeId}`;
+        item.append(line);
+        responsibility.evidence.forEach((evidence, evidenceIndex) => appendEvidenceButton(
+          item, `Open responsibility evidence ${evidence.sourceId}:${evidence.location.line}:${evidence.location.column}`,
+          claimEvidenceTargetId(group.id, `responsibility-${index}`, 0, evidenceIndex),
+        ));
+      }
+      for (const field of ['stages', 'tags'] as const) {
+        for (const [claimIndex, claim] of group[field].entries()) {
+          const line = root.ownerDocument.createElement('p'); line.textContent = `${field}: ${claim.value}`; item.append(line);
+          claim.evidence.forEach((location, evidenceIndex) => appendEvidenceButton(
+            item, `Open ${field} evidence ${location.file}:${location.line}:${location.column}`,
+            claimEvidenceTargetId(group.id, `${field}-${claimIndex}`, 0, evidenceIndex),
+          ));
+        }
+      }
+      const assertion = root.ownerDocument.createElement('button');
+      assertion.type = 'button'; assertion.textContent = 'Open consumer assertion';
+      assertion.addEventListener('click', () => options.onNavigate?.(group.id, lastValidRevision), { signal });
+      item.append(assertion); list.append(item);
+    }
+    details.append(heading, list);
+  }
+
+  function appendEvidenceButton(parent: HTMLElement, label: string, targetId: string): void {
+    const button = root.ownerDocument.createElement('button');
+    button.type = 'button'; button.textContent = label;
+    button.addEventListener('click', () => options.onNavigate?.(targetId, lastValidRevision), { signal });
+    parent.append(button);
+  }
+
+  function showEndpointDetails(id: string): void {
+    if (lastValidResult?.schemaVersion !== 5) return;
+    details.querySelector('[data-endpoint-details]')?.remove();
+    const projection = lastValidResult.projection;
+    const element = projection.elements.find((candidate) => candidate.id === id);
+    const endpointDetails = root.ownerDocument.createElement('section');
+    endpointDetails.dataset.endpointDetails = 'true';
+    let hasDetails = false;
+    if (element?.definitionId) {
+      const heading = root.ownerDocument.createElement('h2'); heading.textContent = `Definition: ${element.definitionId}`;
+      endpointDetails.append(heading);
+      const button = root.ownerDocument.createElement('button'); button.type = 'button';
+      button.textContent = 'Open element definition';
+      button.addEventListener('click', () => options.onNavigate?.(definitionTargetId(element.id), lastValidRevision), { signal });
+      endpointDetails.append(button);
+      const reference = root.ownerDocument.createElement('button'); reference.type = 'button';
+      reference.textContent = 'Open definition reference';
+      reference.addEventListener('click', () => options.onNavigate?.(definitionReferenceTargetId(element.id), lastValidRevision), { signal });
+      endpointDetails.append(reference);
+      hasDetails = true;
+    }
+    const endpointIds = new Set([id]);
+    const correlation = projection.correlationGroups.find((group) => group.id === id);
+    if (correlation) correlation.members.forEach((member) => endpointIds.add(member.id));
+    const related = projection.relationships
+      .map((relationship, index) => ({ relationship, index }))
+      .filter(({ relationship }) => endpointIds.has(relationship.sourceId) || endpointIds.has(relationship.targetId)
+        || endpointIds.has(relationship.originalSourceId) || endpointIds.has(relationship.originalTargetId));
+    if (!related.length) {
+      if (hasDetails) details.append(endpointDetails);
+      return;
+    }
+    hasDetails = true;
+    const heading = root.ownerDocument.createElement('h2'); heading.textContent = 'Endpoint relationships';
+    const list = root.ownerDocument.createElement('ul');
+    for (const { relationship, index } of related) {
+      const item = root.ownerDocument.createElement('li');
+      const label = root.ownerDocument.createElement('p');
+      label.textContent = `${relationship.derived ? 'Derived' : 'Declared'}: ${relationship.kind}${relationship.description ? ` · ${relationship.description}` : ''}`;
+      item.append(label);
+      relationship.evidence.forEach((location, evidenceIndex) => appendEvidenceButton(
+        item,
+        `Open relationship evidence ${location.file}:${location.line}:${location.column}`,
+        relationshipEvidenceTargetId(index, evidenceIndex),
+      ));
+      list.append(item);
+    }
+    endpointDetails.append(heading, list);
+    details.append(endpointDetails);
+  }
 
   function showDiagnostics(items: DiagnosticDto[]): void {
     diagnostics.replaceChildren();
@@ -190,11 +371,13 @@ export function mountPreview(
     target.classList.add('kontur-selected');
     target.setAttribute('aria-pressed', 'true');
     updateBoundaryStroke(target);
+    showEndpointDetails(target.dataset.elementId!);
   }
 
   function retainPreviewAsStale(message: string): void {
     status.value = hasValidPreview ? `Stale preview · ${message}` : `No valid preview · ${message}`;
     status.dataset.stale = String(hasValidPreview);
+    details.inert = hasValidPreview;
   }
 
   function setViewBox(svg: SVGSVGElement, box: Box): void {
@@ -266,6 +449,14 @@ export function mountPreview(
   ): Promise<void> {
     if (!acceptRevision(revision)) return;
     const ticket = ++renderVersion;
+    if (result.schemaVersion === 5 && result.status === 'error') {
+      sourceSelection = undefined;
+      clearSourceHighlight();
+      updateViewControls(result);
+      showDiagnostics(result.diagnostics);
+      retainPreviewAsStale(`${result.diagnostics.length} diagnostic${result.diagnostics.length === 1 ? '' : 's'}`);
+      return;
+    }
     if (result.status === 'error') {
       sourceSelection = undefined;
       clearSourceHighlight();
@@ -275,10 +466,20 @@ export function mountPreview(
     }
 
     try {
+      const previousSelection = lastValidResult && (lastValidResult.schemaVersion === 5
+        ? JSON.stringify(lastValidResult.selection)
+        : JSON.stringify({ viewKey: lastValidResult.view.key, parameters: {} }));
+      const nextSelection = result.schemaVersion === 5
+        ? JSON.stringify(result.selection)
+        : JSON.stringify({ viewKey: result.view.key, parameters: {} });
+      const selectionChanged = previousSelection !== undefined && nextSelection !== undefined && previousSelection !== nextSelection;
       const provenance = result.schemaVersion === 4
         ? { mainWorkspaceId: result.mainWorkspaceId, imports: result.imports }
         : undefined;
-      const rendered = await render(`kontur-preview-${++mermaidId}`, buildMermaidDefinition(result.view, provenance));
+      const definition = result.schemaVersion === 5
+        ? buildArchitectureMermaidDefinition(result.projection)
+        : buildMermaidDefinition(result.view, provenance);
+      const rendered = await render(`kontur-preview-${++mermaidId}`, definition);
       if (disposed || ticket !== renderVersion || revision !== latestRevision) return;
       const parsed = new DOMParser().parseFromString(rendered.svg, 'text/html');
       const svg = parsed.querySelector('svg');
@@ -291,15 +492,27 @@ export function mountPreview(
         throw new Error('Mermaid returned a diagram without a usable view box.');
       }
       const nextFit = { x: viewBox[0], y: viewBox[1], width: viewBox[2], height: viewBox[3] };
-      const nextView = restoredViewport ?? viewportAfterReload(nextFit);
+      const nextView = restoredViewport ?? (selectionChanged ? nextFit : viewportAfterReload(nextFit));
       const imported = root.ownerDocument.importNode(svg, true);
       imported.setAttribute('role', 'group');
-      imported.setAttribute('aria-label', `Architecture diagram for ${result.view.key}`);
+      const viewKey = result.schemaVersion === 5 ? result.selection.viewKey : result.view.key;
+      const elements = result.schemaVersion === 5 ? result.projection.elements : result.view.elements;
+      const relationships = result.schemaVersion === 5 ? result.projection.relationships : result.view.relationships;
+      imported.setAttribute('aria-label', `Architecture diagram for ${viewKey}`);
       imported.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-      imported.dataset.elementCount = String(result.view.elements.length);
-      imported.dataset.relationshipCount = String(result.view.relationships.length);
+      imported.dataset.elementCount = String(elements.length);
+      imported.dataset.relationshipCount = String(relationships.length);
       styleAliasBadges(imported);
-      associateDiagramElements(imported, result.view, provenance);
+      if (result.schemaVersion === 5) {
+        associateArchitectureElements(imported, result.projection);
+        updateViewControls(result);
+        renderClaimDetails(result);
+      } else {
+        associateDiagramElements(imported, result.view, provenance);
+        viewTitle.textContent = 'Container view';
+        viewSelect.replaceChildren();
+        details.replaceChildren();
+      }
       imported.setAttribute('viewBox', `${nextView.x} ${nextView.y} ${nextView.width} ${nextView.height}`);
       diagram.replaceChildren(imported);
 
@@ -308,7 +521,8 @@ export function mountPreview(
       hasValidPreview = true;
       lastValidResult = result;
       lastValidRevision = stateRevision;
-      status.value = `${result.view.elements.length} elements · ${result.view.relationships.length} relationships`;
+      details.inert = false;
+      status.value = `${elements.length} elements · ${relationships.length} relationships`;
       status.dataset.stale = 'false';
       applySourceHighlight();
       showDiagnostics([]);
@@ -322,14 +536,24 @@ export function mountPreview(
     }
   }
 
-  function markPending(revision: number): void {
+  function markPending(revision: number, selection?: { viewKey: string; parameters: Record<string, string> } | null): void {
     if (!acceptRevision(revision)) return;
     renderVersion++;
     sourceSelection = undefined;
     clearSourceHighlight();
     status.value = hasValidPreview ? 'Reloading · showing last valid preview' : 'Loading preview…';
     status.dataset.stale = String(hasValidPreview);
+    details.inert = hasValidPreview;
     diagnostics.replaceChildren();
+    if (selection && lastValidResult?.schemaVersion === 5) {
+      updateViewControls({ views: lastValidResult.views, selection: {
+        viewKey: selection.viewKey,
+        parameters: {
+          environment: selection.parameters.environment ?? null,
+          stage: selection.parameters.stage ?? null,
+        },
+      } }, false);
+    }
   }
 
   function showHostError(revision: number, message: string): void {
@@ -342,6 +566,9 @@ export function mountPreview(
   }
 
   reloadButton.addEventListener('click', () => options.onReload?.(), { signal });
+  viewSelect.addEventListener('change', selectViewFromControls, { signal });
+  environmentSelect.addEventListener('change', selectViewFromControls, { signal });
+  stageSelect.addEventListener('change', selectViewFromControls, { signal });
   root.querySelector<HTMLButtonElement>('#fit')!.addEventListener('click', fit, { signal });
   root.querySelector<HTMLButtonElement>('#zoom-in')!.addEventListener('click', () => zoom(0.8), { signal });
   root.querySelector<HTMLButtonElement>('#zoom-out')!.addEventListener('click', () => zoom(1.25), { signal });
@@ -430,7 +657,7 @@ export function mountPreview(
 
 function associateDiagramElements(
   svg: SVGSVGElement,
-  view: Extract<PreviewResult, { status: 'ok' }>['view'],
+  view: ResolvedViewDto | ComposedViewDto,
   provenance?: { mainWorkspaceId: string; imports: { workspaceId: string; alias: string }[] },
 ): void {
   const workspaceAliases = new Map<string, string[]>();
@@ -464,6 +691,38 @@ function associateDiagramElements(
     group.setAttribute('tabindex', '0');
     group.setAttribute('aria-label', `Software system: ${boundary.name}${workspaceHint(boundary)}`);
     group.setAttribute('aria-pressed', 'false');
+  }
+}
+
+function associateArchitectureElements(svg: SVGSVGElement, projection: ArchitectureProjectionDto): void {
+  const nodes = [...svg.querySelectorAll<SVGGElement>('g.node[id]')];
+  for (const [index, element] of projection.elements.entries()) {
+    const node = nodes.find((candidate) => candidate.id.startsWith(`${svg.id}-flowchart-a${index}-`));
+    if (!node) continue;
+    node.dataset.elementId = element.id;
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+    node.setAttribute('aria-label', `${element.kind}: ${element.name}`);
+    node.setAttribute('aria-pressed', 'false');
+  }
+  for (const [index, boundary] of projection.boundaries.entries()) {
+    if (projection.correlationGroups.some((group) => group.id === boundary.id)) continue;
+    const cluster = svg.querySelector<SVGGElement>(`g.cluster[id="${svg.id}-b${index}"]`);
+    if (!cluster) continue;
+    cluster.dataset.elementId = boundary.id;
+    cluster.setAttribute('role', 'button');
+    cluster.setAttribute('tabindex', '0');
+    cluster.setAttribute('aria-label', `Architecture boundary: ${boundary.name}`);
+    cluster.setAttribute('aria-pressed', 'false');
+  }
+  for (const [index, group] of projection.correlationGroups.entries()) {
+    const node = nodes.find((candidate) => candidate.id.startsWith(`${svg.id}-flowchart-c${index}-`));
+    if (!node) continue;
+    node.dataset.elementId = group.id;
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+    node.setAttribute('aria-label', `Correlated system: ${group.id.split('#').at(-1)}`);
+    node.setAttribute('aria-pressed', 'false');
   }
 }
 

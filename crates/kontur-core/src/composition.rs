@@ -464,7 +464,12 @@ mod tests {
                 .collect(),
             elements: Vec::new(),
             relationships: Vec::new(),
+            correlations: Vec::new(),
+            expanded_elements: Vec::new(),
+            expanded_relationships: Vec::new(),
+            bindings: Vec::new(),
             views: Vec::new(),
+            architecture_views: Vec::new(),
             implied_relationships_disabled: true,
         }
     }

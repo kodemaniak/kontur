@@ -96,7 +96,7 @@ async function openPreview(context: vscode.ExtensionContext): Promise<void> {
     return;
   }
   if (!isSupportedHost()) {
-    void vscode.window.showErrorMessage('Kontur preview currently supports Linux x64 only.');
+    void vscode.window.showErrorMessage('Kontur preview supports Linux and macOS on x64 and arm64.');
     return;
   }
 

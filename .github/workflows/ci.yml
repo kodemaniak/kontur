@@ -22,9 +22,15 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Rust tests
         run: cargo test --locked --workspace
-      - name: Install preview dependencies
-        working-directory: apps/preview
-        run: npm ci
+      - name: Install just
+        run: sudo apt-get update && sudo apt-get install -y just
+      - name: Build VSIX from fresh checkout
+        run: |
+          test ! -d apps/preview/node_modules
+          test ! -d apps/vscode/node_modules
+          just vscode-build
+          cd apps/vscode
+          node scripts/checkPackage.mjs
       - name: Install Chromium
         working-directory: apps/preview
         run: npx playwright install --with-deps chromium
@@ -37,9 +43,6 @@ jobs:
       - name: Browser acceptance
         working-directory: apps/preview
         run: npm run test:e2e
-      - name: Install VS Code extension dependencies
-        working-directory: apps/vscode
-        run: npm ci
       - name: VS Code extension and installed VSIX acceptance
         working-directory: apps/vscode
         run: npm run typecheck && npm run test:unit && xvfb-run --auto-servernum npm run test:vsix

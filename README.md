@@ -76,14 +76,13 @@ Still planned: an LSP with completion, hover and navigation. Composition is loca
 
 ## Getting started
 
-Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The packaged VSIX targets Linux x64; its documented baseline is Ubuntu 26.04.1 x86-64 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
+Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer, plus `just` and the VS Code CLI. The packaged VSIX targets Linux x64; its documented baseline is Ubuntu 26.04.1 x86-64 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
 
 ```sh
-cd apps/vscode
-npm ci
-npm run package
-code --install-extension kontur-vscode-preview-linux-x64-0.1.0.vsix
+just vscode-install
 ```
+
+Run this from the repository root. The recipe installs both locked npm dependency trees before building the preview, native service and VSIX. Use `just vscode-build` to package without installing.
 
 Open a local `.dsl` or `.kontur` file and run **Kontur: Open Preview** from the Command Palette. The extension starts the bundled Rust preview service locally; it does not start a development server or write changes to source files. Select a declared view and applicable environment/stage parameters in the preview.
 

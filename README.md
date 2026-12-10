@@ -76,6 +76,12 @@ Still planned: an LSP with completion, hover and navigation. Composition is loca
 
 ## Getting started
 
+### Install a development build
+
+Download the native VSIX for your operating system and CPU from the [development pre-release](https://github.com/kodemaniak/kontur/releases/tag/dev). In VS Code, run **Extensions: Install from VSIX...** and select the downloaded file. No Rust or Node.js installation is needed. Download and reinstall the matching asset for updates; GitHub releases do not provide Marketplace auto-updates. SHA256 checksums are published alongside the packages.
+
+### Build from source
+
 Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The documented Linux x64 baseline is Ubuntu 26.04.1 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
 
 ```sh

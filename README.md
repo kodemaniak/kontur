@@ -82,7 +82,7 @@ Download the native VSIX for your operating system and CPU from the [development
 
 ### Build from source
 
-Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The documented Linux x64 baseline is Ubuntu 26.04.1 with glibc 2.43. The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
+Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The CI Linux baseline is Ubuntu 24.04 (glibc 2.39). The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
 
 ```sh
 npm ci --prefix apps/preview

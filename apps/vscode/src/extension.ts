@@ -434,12 +434,15 @@ async function navigateToSource(
   revision: number,
   target: { location: LocationDto; uri: string; snapshot?: string },
 ): Promise<void> {
+  const existing = vscode.workspace.textDocuments.find((document) =>
+    document.uri.scheme === 'file' && canonicalPath(document.uri.fsPath) === canonicalPath(target.location.file));
   const uri = vscode.Uri.parse(target.uri);
-  const wasOpen = vscode.workspace.textDocuments.some((document) => canonicalPath(document.uri.fsPath) === canonicalPath(target.location.file));
+  const wasOpen = existing !== undefined;
   session.navigatingUri = target.uri;
   let editor: vscode.TextEditor;
   try {
-    editor = await vscode.window.showTextDocument(uri, {
+    const document = existing ?? await vscode.workspace.openTextDocument(uri);
+    editor = await vscode.window.showTextDocument(document, {
       viewColumn: vscode.ViewColumn.One,
       preserveFocus: false,
     });

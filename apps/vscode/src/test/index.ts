@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Frame } from 'playwright-core';
@@ -139,6 +139,11 @@ export async function run(): Promise<void> {
     assert.ok(afterEdit.width < fitBox.width, 'the panned/zoomed view should remain zoomed after the edit');
     await cdp.evaluate('document.querySelector("#zoom-in").click()');
 
+    // Pending/invalid results intentionally clear source highlighting. Capture
+    // the valid diagram after the editor selection has been cleared.
+    editor.selection = new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0));
+    await waitForBrowser(cdp, 'document.querySelectorAll("#diagram .kontur-source-highlight, #diagram .kontur-selected").length',
+      (value) => value === 0, 'transient diagram selection to clear before the stale-preview check');
     const lastValidSvg = await cdp.evaluate('document.querySelector("#diagram svg").outerHTML') as string;
     await replaceDocument(editor, 'workspace {');
     await waitForBrowser(cdp, 'document.querySelector("#diagnostics")?.textContent ?? ""',
@@ -293,6 +298,12 @@ async function exerciseMigrationPreview(
   assert.equal(vscode.window.activeTextEditor?.document.uri.toString(), document.uri.toString());
   assert.equal(webviewTabs().length, 1);
 
+  // Source navigation updates transient highlighting asynchronously. Clear it
+  // before comparing the retained diagram, rather than snapshotting that state.
+  const sourceEditor = vscode.window.activeTextEditor!;
+  sourceEditor.selection = new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0));
+  await waitForBrowser(cdp, 'document.querySelectorAll("#diagram .kontur-source-highlight, #diagram .kontur-selected").length',
+    (value) => value === 0, 'transient diagram selection to clear before the stale-preview check');
   const validText = document.getText();
   const lastValidSvg = await cdp.evaluate('document.querySelector("#diagram svg")?.outerHTML');
   await replaceDocument(editor, 'workspace {');
@@ -315,8 +326,9 @@ async function exerciseExternalWorkspacePreview(
   waitForWebview: () => Promise<vscode.Tab[]>,
 ): Promise<void> {
   const examples = join(repoRoot, 'examples/external-workspaces');
-  const companyRoot = join(scratch, 'company');
-  const bookshopRoot = join(scratch, 'bookshop');
+  const canonicalScratch = realpathSync(scratch);
+  const companyRoot = join(canonicalScratch, 'company');
+  const bookshopRoot = join(canonicalScratch, 'bookshop');
   cpSync(join(examples, 'company'), companyRoot, { recursive: true });
   cpSync(join(examples, 'bookshop'), bookshopRoot, { recursive: true });
   const companyFile = join(companyRoot, 'company.kontur');
@@ -359,11 +371,15 @@ async function exerciseExternalWorkspacePreview(
         (value) => value !== null, 'the composed Company/Bookshop preview');
       await cdp.evaluate(`(() => [...document.querySelectorAll('#diagram [data-element-id]')]
         .find(node => node.getAttribute('aria-label')?.includes('Orders'))?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))()`);
-      await waitUntil(() => vscode.window.activeTextEditor?.document.uri.fsPath === bookshopFile,
-        'cross-file navigation to the Bookshop declaration');
-      let editor = vscode.window.activeTextEditor!;
       const ordersStart = navigationBookshop.indexOf('orders = container "Orders"');
       const ordersEnd = navigationBookshop.indexOf('\r\n', ordersStart);
+      await waitUntil(() => {
+        const active = vscode.window.activeTextEditor;
+        return active?.document.uri.fsPath === bookshopFile
+          && active.selection.start.isEqual(active.document.positionAt(ordersStart))
+          && active.selection.end.isEqual(active.document.positionAt(ordersEnd));
+      }, 'cross-file navigation to select the exact Bookshop declaration');
+      let editor = vscode.window.activeTextEditor!;
       assert.deepEqual(editor.selection, new vscode.Selection(
         editor.document.positionAt(ordersStart), editor.document.positionAt(ordersEnd),
       ), 'external Unicode/CRLF locations must select the exact declaration');

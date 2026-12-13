@@ -415,6 +415,7 @@ fn preview_service_accepts_valid_encoded_frames_larger_than_five_mib() {
 fn preview_service_compiles_namespaced_external_workspaces() {
     let root = std::env::temp_dir().join(format!("kontur-preview-composed-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let namespaced = dsl("test").replace(
         "    !impliedRelationships false",
         "    namespace \"acme.test\"\n    !impliedRelationships false",
@@ -459,6 +460,7 @@ fn preview_service_compiles_namespaced_external_workspaces() {
 fn expanded_service_returns_views_selection_projection_and_claim_conflicts() {
     let root = std::env::temp_dir().join(format!("kontur-expanded-service-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let entry = root.join("company.kontur");
     fs::write(
         &entry,
@@ -522,6 +524,7 @@ fn expanded_service_honors_selection_parameters_and_rejects_missing_views() {
     let root =
         std::env::temp_dir().join(format!("kontur-expanded-selection-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let entry = root.join("company.kontur");
     fs::write(
         &entry,
@@ -594,6 +597,8 @@ fn expanded_service_honors_selection_parameters_and_rejects_missing_views() {
 #[test]
 fn preview_service_uses_reachable_dependency_snapshots_and_recovers_missing_targets() {
     let root = std::env::temp_dir().join(format!("kontur-preview-recovery-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let company = root.join("company files");
     let bookshop = root.join("bookshop Δ#1");
     fs::create_dir_all(&company).unwrap();
@@ -674,6 +679,7 @@ fn preview_service_uses_reachable_dependency_snapshots_and_recovers_missing_targ
 fn preview_service_returns_composed_failures_and_recovers_after_dependency_correction() {
     let root = std::env::temp_dir().join(format!("kontur-preview-invalid-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let entry = root.join("company.dsl");
     let dependency = root.join("bookshop.kontur");
     let entry_text = dsl("company label").replace(

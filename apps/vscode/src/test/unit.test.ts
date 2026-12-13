@@ -51,11 +51,13 @@ process.stdin.on('end', () => process.exit(0));
 `;
 
 describe('supported extension host', () => {
-  it('accepts only Linux x64', () => {
+  it('accepts Linux and macOS on x64 and arm64', () => {
     assert.equal(isSupportedHost('linux', 'x64'), true);
-    assert.equal(isSupportedHost('linux', 'arm64'), false);
-    assert.equal(isSupportedHost('darwin', 'x64'), false);
+    assert.equal(isSupportedHost('linux', 'arm64'), true);
+    assert.equal(isSupportedHost('darwin', 'x64'), true);
+    assert.equal(isSupportedHost('darwin', 'arm64'), true);
     assert.equal(isSupportedHost('win32', 'x64'), false);
+    assert.equal(isSupportedHost('linux', 'ia32'), false);
   });
 });
 

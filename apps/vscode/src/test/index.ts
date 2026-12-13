@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Frame } from 'playwright-core';
@@ -315,8 +315,9 @@ async function exerciseExternalWorkspacePreview(
   waitForWebview: () => Promise<vscode.Tab[]>,
 ): Promise<void> {
   const examples = join(repoRoot, 'examples/external-workspaces');
-  const companyRoot = join(scratch, 'company');
-  const bookshopRoot = join(scratch, 'bookshop');
+  const canonicalScratch = realpathSync(scratch);
+  const companyRoot = join(canonicalScratch, 'company');
+  const bookshopRoot = join(canonicalScratch, 'bookshop');
   cpSync(join(examples, 'company'), companyRoot, { recursive: true });
   cpSync(join(examples, 'bookshop'), bookshopRoot, { recursive: true });
   const companyFile = join(companyRoot, 'company.kontur');

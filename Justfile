@@ -1,6 +1,6 @@
 set shell := ["bash", "-cu"]
 
-vscode_vsix := `node -p '"apps/vscode/kontur-vscode-preview-linux-x64-" + require("./apps/vscode/package.json").version + ".vsix"'`
+vscode_vsix := `node --input-type=module -e 'import { vsixName } from "./apps/vscode/scripts/platform.mjs"; console.log("apps/vscode/" + vsixName)'`
 code := env("CODE", "code")
 
 default:
@@ -19,7 +19,7 @@ verify: bootstrap
     cd apps/preview && npm run verify
     cd apps/vscode && npm test
 
-# Build the Linux x64 VS Code extension package (VSIX).
+# Build the native VS Code extension package (VSIX).
 vscode-build: bootstrap
     cd apps/vscode && npm run package
 

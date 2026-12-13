@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,8 @@ import {
   runTests,
 } from '@vscode/test-electron';
 
+import { vsixName } from './platform.mjs';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = resolve(root, '../..');
 const binary = process.env.VSCODE_EXECUTABLE;
@@ -18,8 +20,8 @@ const cli = process.env.VSCODE_CLI ?? resolveCliPathFromVSCodeExecutablePath(vsc
 const scratch = mkdtempSync(resolve(tmpdir(), 'kontur-vsix-'));
 const extensions = resolve(scratch, 'extensions');
 const debugPort = await reservePort();
-const vsix = readdirSync(root).find((file) => file.endsWith('.vsix'));
-if (!vsix) throw new Error('No VSIX package found; run npm run package first');
+const vsix = vsixName;
+if (!existsSync(resolve(root, vsix))) throw new Error(`Missing ${vsix}; run npm run package first`);
 
 try {
   const install = spawnSync(cli, [

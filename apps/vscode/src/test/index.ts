@@ -139,6 +139,11 @@ export async function run(): Promise<void> {
     assert.ok(afterEdit.width < fitBox.width, 'the panned/zoomed view should remain zoomed after the edit');
     await cdp.evaluate('document.querySelector("#zoom-in").click()');
 
+    // Pending/invalid results intentionally clear source highlighting. Capture
+    // the valid diagram after the editor selection has been cleared.
+    editor.selection = new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0));
+    await waitForBrowser(cdp, 'document.querySelectorAll("#diagram .kontur-source-highlight, #diagram .kontur-selected").length',
+      (value) => value === 0, 'transient diagram selection to clear before the stale-preview check');
     const lastValidSvg = await cdp.evaluate('document.querySelector("#diagram svg").outerHTML') as string;
     await replaceDocument(editor, 'workspace {');
     await waitForBrowser(cdp, 'document.querySelector("#diagnostics")?.textContent ?? ""',

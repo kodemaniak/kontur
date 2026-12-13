@@ -82,15 +82,13 @@ Download the native VSIX for your operating system and CPU from the [development
 
 ### Build from source
 
-Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`) and Node.js `22.12` or newer. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The CI Linux baseline is Ubuntu 24.04 (glibc 2.39). The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
+Build from source requires Rust `1.94.1` (selected by `rust-toolchain.toml`), Node.js `22.12` or newer, `just` and the VS Code CLI. The package target is detected from the native Node.js host (Linux or macOS, x64 or arm64). The CI Linux baseline is Ubuntu 24.04 (glibc 2.39). The VSIX bundles the runtime binary and web assets, so these build tools are not needed to use it.
 
 ```sh
-npm ci --prefix apps/preview
-cd apps/vscode
-npm ci
-npm run package
-code --install-extension "kontur-vscode-preview-$(node -p 'process.platform + \"-\" + process.arch')-0.1.0.vsix"
+just vscode-install
 ```
+
+Run from the repository root. The recipe installs both locked npm dependency trees before building the native VSIX. Use `just vscode-build` to package without installing.
 
 Open a local `.dsl` or `.kontur` file and run **Kontur: Open Preview** from the Command Palette. The extension starts the bundled Rust preview service locally; it does not start a development server or write changes to source files. Select a declared view and applicable environment/stage parameters in the preview.
 
